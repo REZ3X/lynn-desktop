@@ -1,0 +1,31 @@
+[package]
+name = "lynn-desktop"
+version = "0.1.10"
+edition = "2021"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+base64 = "0.22"
+getrandom = "0.3"
+jsonwebtoken = { version = "10", default-features = false, features = ["rust_crypto"] }
+open = "5"
+reqwest = { version = "0.12", features = ["blocking", "json"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_urlencoded = "0.7"
+sha2 = "0.10"
+tauri = { version = "2", features = ["tray-icon"] }
+tempfile = "3"
+tiny_http = "0.12"
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+zeroize = "1"
+
+[target.'cfg(windows)'.dependencies]
+png = "0.18"
+tauri-plugin-single-instance = "2"
+windows-capture = "2.0.1"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Dwm", "Win32_Security_Cryptography", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse"] }

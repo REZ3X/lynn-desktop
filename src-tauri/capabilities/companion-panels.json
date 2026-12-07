@@ -1,0 +1,6 @@
+{
+  "identifier": "companion-panels",
+  "description": "Local events for Lynn’s chat and reply windows",
+  "windows": ["chat", "reply"],
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+}

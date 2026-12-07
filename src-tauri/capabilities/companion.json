@@ -1,0 +1,6 @@
+{
+  "identifier": "companion",
+  "description": "Window movement and local events for Lynn’s companion overlay",
+  "windows": ["companion"],
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten", "core:window:allow-is-visible", "core:window:allow-inner-size", "core:window:allow-outer-position", "core:window:allow-cursor-position", "core:window:allow-set-position"]
+}

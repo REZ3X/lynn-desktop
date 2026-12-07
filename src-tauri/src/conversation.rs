@@ -1,0 +1,360 @@
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::path::Path;
+
+use crate::browser_action::BrowserAction;
+
+const RECENT_TURNS: i64 = 40;
+const CONTEXT_TURNS: i64 = 12;
+pub const MAX_MESSAGE_BYTES: usize = 4000;
+pub const MAX_MEMORY_BYTES: usize = 1200;
+
+#[derive(Serialize)]
+pub struct Turn {
+    pub id: i64,
+    pub prompt: String,
+    pub reply: Option<String>,
+    #[serde(rename = "hasImage")]
+    pub has_image: bool,
+}
+
+pub struct Conversation<'a> {
+    db: Connection,
+    account: &'a str,
+}
+
+impl<'a> Conversation<'a> {
+    pub fn open(path: &Path, account: &'a str) -> rusqlite::Result<Self> {
+        let mut db = Connection::open(path)?;
+        db.pragma_update(None, "foreign_keys", true)?;
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute_batch("CREATE TABLE IF NOT EXISTS conversation_turns (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            account TEXT NOT NULL,
+            prompt TEXT NOT NULL,
+            reply TEXT
+        );
+        CREATE INDEX IF NOT EXISTS conversation_turns_account_idx ON conversation_turns (account, id);
+        CREATE TABLE IF NOT EXISTS conversation_browser_actions (
+            turn_id INTEGER PRIMARY KEY REFERENCES conversation_turns(id) ON DELETE CASCADE
+        );
+        CREATE TABLE IF NOT EXISTS companion_memory (
+            account TEXT PRIMARY KEY,
+            note TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS conversation_images (
+            turn_id INTEGER PRIMARY KEY REFERENCES conversation_turns(id) ON DELETE CASCADE,
+            image TEXT NOT NULL
+        );")?;
+        tx.commit()?;
+        db.pragma_update(None, "secure_delete", true)?;
+        Ok(Self { db, account })
+    }
+
+    pub fn recent(&self) -> rusqlite::Result<Vec<Turn>> {
+        let mut stmt = self.db.prepare(
+            "SELECT id, prompt, reply, EXISTS(
+                SELECT 1 FROM conversation_images WHERE turn_id = conversation_turns.id
+            ) FROM conversation_turns
+            WHERE account = ?1 ORDER BY id DESC LIMIT ?2",
+        )?;
+        let mut turns = stmt
+            .query_map(params![self.account, RECENT_TURNS], |row| {
+                Ok(Turn {
+                    id: row.get(0)?,
+                    prompt: row.get(1)?,
+                    reply: row.get(2)?,
+                    has_image: row.get(3)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        turns.reverse();
+        Ok(turns)
+    }
+
+    pub fn start(&self, prompt: &str) -> rusqlite::Result<i64> {
+        self.db.execute(
+            "INSERT INTO conversation_turns (account, prompt) VALUES (?1, ?2)",
+            params![self.account, prompt],
+        )?;
+        Ok(self.db.last_insert_rowid())
+    }
+
+    pub fn start_with_image(&self, prompt: &str, image: &str) -> rusqlite::Result<i64> {
+        let tx = self.db.unchecked_transaction()?;
+        tx.execute(
+            "INSERT INTO conversation_turns (account, prompt) VALUES (?1, ?2)",
+            params![self.account, prompt],
+        )?;
+        let id = tx.last_insert_rowid();
+        tx.execute(
+            "INSERT INTO conversation_images (turn_id, image) VALUES (?1, ?2)",
+            params![id, image],
+        )?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    pub fn image(&self, id: i64) -> rusqlite::Result<Option<String>> {
+        self.db
+            .query_row(
+                "SELECT image FROM conversation_images AS images
+            JOIN conversation_turns AS turns ON turns.id = images.turn_id
+            WHERE turns.account = ?1 AND turns.id = ?2",
+                params![self.account, id],
+                |row| row.get(0),
+            )
+            .optional()
+    }
+
+    pub fn is_latest_unanswered(&self, id: i64) -> rusqlite::Result<bool> {
+        self.db.query_row("SELECT EXISTS (SELECT 1 FROM conversation_turns WHERE account = ?1
+            AND id = ?2 AND reply IS NULL AND id = (SELECT MAX(id) FROM conversation_turns WHERE account = ?1))", params![self.account, id], |row| row.get(0))
+    }
+
+    pub fn prompt(&self, id: i64) -> rusqlite::Result<String> {
+        self.db.query_row(
+            "SELECT prompt FROM conversation_turns WHERE account = ?1 AND id = ?2",
+            params![self.account, id],
+            |row| row.get(0),
+        )
+    }
+
+    pub fn open_browser(
+        &self,
+        id: i64,
+        action: BrowserAction,
+        opener: impl FnOnce(&str) -> std::io::Result<()>,
+    ) -> rusqlite::Result<String> {
+        // Claim the turn before invoking the OS. A retry after a closed app cannot open another tab.
+        if self.claim_browser_action(id)? {
+            Ok(action.outcome(opener))
+        } else {
+            Ok("This browser request was already attempted. Send it again if you want me to reopen it.".into())
+        }
+    }
+
+    pub fn claim_browser_action(&self, id: i64) -> rusqlite::Result<bool> {
+        let claimed = self.db.execute(
+            "INSERT OR IGNORE INTO conversation_browser_actions (turn_id)
+            SELECT id FROM conversation_turns WHERE account = ?1 AND id = ?2 AND reply IS NULL",
+            params![self.account, id],
+        )?;
+        Ok(claimed == 1)
+    }
+
+    pub fn input(&self, id: i64) -> rusqlite::Result<Vec<Value>> {
+        let mut stmt = self.db.prepare(
+            "SELECT id, prompt, reply FROM conversation_turns
+            WHERE account = ?1 AND id <= ?2 AND (reply IS NOT NULL OR id = ?2)
+            AND NOT EXISTS (SELECT 1 FROM conversation_browser_actions AS action WHERE action.turn_id = conversation_turns.id)
+            ORDER BY id DESC LIMIT ?3",
+        )?;
+        let turns = stmt
+            .query_map(params![self.account, id, CONTEXT_TURNS], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut input = Vec::with_capacity(turns.len() * 2 + 1);
+        if let Some(note) = self.memory()? {
+            let context = json!({ "saved_note": note });
+            input.push(json!({ "role": "user", "content": format!("Here is the note I saved for Lynn to use as context: {context}") }));
+        }
+        let image = self.image(id)?;
+        for (turn_id, prompt, reply) in turns.into_iter().rev() {
+            let message = match image.as_deref().filter(|_| turn_id == id) {
+                Some(image) => crate::media::image_input(&prompt, image),
+                None => json!({ "role": "user", "content": prompt }),
+            };
+            input.push(message);
+            if let Some(reply) = reply {
+                input.push(json!({ "role": "assistant", "content": reply }));
+            }
+        }
+        Ok(input)
+    }
+
+    pub fn memory(&self) -> rusqlite::Result<Option<String>> {
+        self.db
+            .query_row(
+                "SELECT note FROM companion_memory WHERE account = ?1",
+                [self.account],
+                |row| row.get(0),
+            )
+            .optional()
+    }
+
+    pub fn save_memory(&self, note: &str) -> rusqlite::Result<()> {
+        if note.is_empty() {
+            self.db.execute(
+                "DELETE FROM companion_memory WHERE account = ?1",
+                [self.account],
+            )?;
+        } else {
+            self.db.execute(
+                "INSERT INTO companion_memory (account, note) VALUES (?1, ?2)
+                ON CONFLICT (account) DO UPDATE SET note = excluded.note",
+                params![self.account, note],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn finish(&self, id: i64, reply: &str) -> rusqlite::Result<()> {
+        if self.db.execute(
+            "UPDATE conversation_turns SET reply = ?3 WHERE account = ?1
+            AND id = ?2 AND reply IS NULL",
+            params![self.account, id, reply],
+        )? != 1
+        {
+            return Err(rusqlite::Error::QueryReturnedNoRows);
+        }
+        Ok(())
+    }
+
+    pub fn clear(&self) -> rusqlite::Result<()> {
+        self.db.execute(
+            "DELETE FROM conversation_turns WHERE account = ?1",
+            [self.account],
+        )?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn attachments_survive_retry_but_stay_out_of_other_turns_and_accounts() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("conversation.sqlite3");
+        let chat = Conversation::open(&file, "first").unwrap();
+        let image = crate::media::png_url(b"\x89PNG\r\n\x1a\n");
+        let turn = chat.start_with_image("What's this?", &image).unwrap();
+        drop(chat);
+        let other = Conversation::open(&file, "other").unwrap();
+        assert!(other.image(turn).unwrap().is_none());
+        let chat = Conversation::open(&file, "first").unwrap();
+        assert!(chat.is_latest_unanswered(turn).unwrap());
+        assert!(chat.recent().unwrap()[0].has_image);
+        assert_eq!(
+            chat.input(turn).unwrap()[0]["content"][1]["image_url"],
+            image
+        );
+        chat.finish(turn, "An image.").unwrap();
+        let next = chat.start("Thanks").unwrap();
+        assert_eq!(chat.input(next).unwrap()[0]["content"], "What's this?");
+        chat.clear().unwrap();
+        assert!(chat.image(turn).unwrap().is_none());
+    }
+
+    #[test]
+    fn retry_and_reopen_keep_one_turn_with_account_boundaries() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("conversation.sqlite3");
+        let first = Conversation::open(&file, "first").unwrap();
+        let old = first.start("prior message").unwrap();
+        first.finish(old, "prior reply").unwrap();
+        first.start("abandoned message").unwrap();
+        let interrupted = first.start("retry me").unwrap();
+        drop(first);
+
+        let second = Conversation::open(&file, "second").unwrap();
+        assert!(second.recent().unwrap().is_empty());
+        assert!(!second.is_latest_unanswered(interrupted).unwrap());
+        second.start("other account").unwrap();
+
+        let first = Conversation::open(&file, "first").unwrap();
+        assert!(first.is_latest_unanswered(interrupted).unwrap());
+        let input = first.input(interrupted).unwrap();
+        assert_eq!(
+            input
+                .iter()
+                .map(|message| message["content"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["prior message", "prior reply", "retry me"]
+        );
+        first.finish(interrupted, "saved reply").unwrap();
+        assert!(!first.is_latest_unanswered(interrupted).unwrap());
+        let turns = first.recent().unwrap();
+        assert_eq!(turns.len(), 3);
+        assert_eq!(turns[2].reply.as_deref(), Some("saved reply"));
+        first.clear().unwrap();
+        assert!(first.recent().unwrap().is_empty());
+        assert_eq!(second.recent().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn browser_claim_survives_reopen_and_rejects_duplicate_or_foreign_turns() {
+        use crate::browser_action::{from_message, BrowserIntent};
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("conversation.sqlite3");
+        let first = Conversation::open(&file, "first").unwrap();
+        let second = Conversation::open(&file, "second").unwrap();
+        let id = first.start("Open Netflix").unwrap();
+        let action = || match from_message("Open Netflix") {
+            BrowserIntent::Open(action) => action,
+            _ => panic!("expected browser request"),
+        };
+        second
+            .open_browser(id, action(), |_| panic!("foreign turn opened a browser"))
+            .unwrap();
+        assert_eq!(
+            first
+                .open_browser(id, action(), |_| Err(std::io::ErrorKind::NotFound.into()))
+                .unwrap(),
+            "I couldn’t open Netflix in your browser."
+        );
+        drop(first);
+        let first = Conversation::open(&file, "first").unwrap();
+        assert!(first
+            .open_browser(id, action(), |_| panic!("duplicate turn opened a browser"))
+            .unwrap()
+            .contains("already attempted"));
+        first.finish(id, "browser result").unwrap();
+        let following = first.start("a normal message").unwrap();
+        let input = first.input(following).unwrap();
+        assert_eq!(
+            input,
+            [json!({"role": "user", "content": "a normal message"})]
+        );
+        first.clear().unwrap();
+        let next = first.start("Open Netflix").unwrap();
+        assert_eq!(
+            first.open_browser(next, action(), |_| Ok(())).unwrap(),
+            "I sent Netflix to your browser."
+        );
+    }
+
+    #[test]
+    fn memory_is_opt_in_account_scoped_and_removed_from_context_when_cleared() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("conversation.sqlite3");
+        let first = Conversation::open(&file, "first").unwrap();
+        let current = first.start("a chat message").unwrap();
+        assert!(first.memory().unwrap().is_none());
+        assert_eq!(first.input(current).unwrap().len(), 1);
+        first.save_memory("initial note").unwrap();
+        first.save_memory("updated note").unwrap();
+        drop(first);
+        let first = Conversation::open(&file, "first").unwrap();
+        let second = Conversation::open(&file, "second").unwrap();
+        assert!(second.memory().unwrap().is_none());
+        let input = first.input(current).unwrap();
+        assert_eq!(input[0]["role"], "user");
+        assert!(input[0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("updated note"));
+        assert_eq!(input[1]["content"], "a chat message");
+        first.save_memory("").unwrap();
+        assert!(first.memory().unwrap().is_none());
+        assert_eq!(first.input(current).unwrap().len(), 1);
+    }
+}

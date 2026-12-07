@@ -1,0 +1,42 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Lynn",
+  "version": "0.1.10",
+  "identifier": "app.lynn.desktop",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://127.0.0.1:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      { "label": "main", "title": "Lynn", "width": 460, "height": 540, "visible": false },
+      {
+        "label": "companion", "title": "Lynn companion", "width": 180, "height": 228,
+        "transparent": true, "decorations": false, "shadow": false, "alwaysOnTop": true,
+        "focus": false, "focusable": false, "visible": false, "skipTaskbar": true, "resizable": false
+      },
+      {
+        "label": "chat", "title": "Chat with Lynn", "width": 328, "height": 360,
+        "transparent": true, "decorations": false, "shadow": false, "alwaysOnTop": true,
+        "focus": false, "visible": false, "skipTaskbar": true, "resizable": false
+      },
+      {
+        "label": "reply", "title": "Lynn reply", "width": 220, "height": 104,
+        "transparent": true, "decorations": false, "shadow": false, "alwaysOnTop": true,
+        "focus": false, "focusable": false, "visible": false, "skipTaskbar": true, "resizable": false
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; connect-src 'self' blob: ipc: http://ipc.localhost; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "icon": ["icons/icon.ico", "icons/icon.png"],
+    "resources": { "../src/assets/README.md": "avatar-credits.md" },
+    "windows": { "nsis": { "installMode": "currentUser" } }
+  }
+}
