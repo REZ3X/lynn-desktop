@@ -149,7 +149,7 @@ pub fn anchor(panel: &WebviewWindow, overlay: &WebviewWindow) -> bool {
 
 #[cfg(target_os = "linux")]
 pub fn anchor(panel: &WebviewWindow, overlay: &WebviewWindow) -> bool {
-    use crate::geometry::{linux_desktop, panel_frame, Rect, ScreenPoint};
+    use crate::geometry::{panel_frame, Rect, ScreenPoint};
     let (Ok(position), Ok(size), Ok(scale)) = (
         overlay.outer_position(),
         overlay.outer_size(),
@@ -167,7 +167,7 @@ pub fn anchor(panel: &WebviewWindow, overlay: &WebviewWindow) -> bool {
         x: avatar.left + avatar.width() / 2,
         y: avatar.top + avatar.height() / 2,
     };
-    let Some(geometry) = linux_desktop(overlay, false, Some(center)) else {
+    let Some(geometry) = crate::platform_geometry(overlay, false, Some(center)) else {
         return false;
     };
     let Some(config) = panel

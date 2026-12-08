@@ -178,7 +178,31 @@ fn platform_geometry(
     center: Option<geometry::ScreenPoint>,
 ) -> Option<geometry::DesktopGeometry> {
     #[cfg(target_os = "linux")]
-    return geometry::linux_desktop(overlay, under_cursor, center);
+    {
+        let by_point = |x, y| overlay.monitor_from_point(x, y).ok().flatten();
+        let primary = || overlay.primary_monitor().ok().flatten();
+        let current = center
+            .and_then(|point| by_point(f64::from(point.x), f64::from(point.y)))
+            .or_else(|| overlay.current_monitor().ok().flatten())
+            .or_else(primary)?;
+        let work = under_cursor
+            .then(|| {
+                let position = overlay.cursor_position().ok()?;
+                by_point(position.x, position.y)
+            })
+            .flatten()
+            .unwrap_or_else(|| current.clone());
+        let bounds = |monitor: &tauri::Monitor| {
+            let area = monitor.work_area();
+            geometry::Rect {
+                left: area.position.x,
+                top: area.position.y,
+                right: area.position.x + area.size.width as i32,
+                bottom: area.position.y + area.size.height as i32,
+            }
+        };
+        Some(geometry::monitor_desktop(bounds(&work), bounds(&current)))
+    }
     #[cfg(not(target_os = "linux"))]
     {
         let _ = overlay;

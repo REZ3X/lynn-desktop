@@ -250,7 +250,7 @@ pub fn add_shared_view(
         .last_mut()
         .filter(|message| message["role"] == "user" && message["content"] == prompt)
         .ok_or("Lynn couldn’t add the shared view to this message.")?;
-    let context = format!("{prompt}\n\nThe attached still image is from my {source}. Use this fresh image for the current question and the chat for follow-up context. Lynn and her controls can be masked in a display capture. If I ask about something outside the selected source, explain which source I would need to share. The snapshot has no audio.");
+    let context = format!("{prompt}\n\nThe attached image is a current snapshot from my {source}. Use this fresh image for the current question and the chat for follow-up context. Lynn and her controls can be masked in a display capture. If I ask about something outside the selected source, explain which source I would need to share. The snapshot has no audio.");
     *message = image_input(&context, &png_url(png));
     Ok(())
 }

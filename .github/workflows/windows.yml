@@ -48,6 +48,12 @@ jobs:
           $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
           $files = @(Get-ChildItem src-tauri/target/release/bundle/nsis -Filter '*_x64-setup.exe' -File)
           if ($files.Count -ne 1) { throw 'Expected exactly one Windows x64 setup executable.' }
+          $icon = [IO.File]::ReadAllBytes((Resolve-Path 'src-tauri/icons/icon.ico'))
+          $iconSize = [BitConverter]::ToInt32($icon, 14)
+          $iconOffset = [BitConverter]::ToInt32($icon, 18)
+          $resource = [Convert]::ToHexString($icon, $iconOffset, $iconSize)
+          $installer = [Convert]::ToHexString([IO.File]::ReadAllBytes($files[0].FullName))
+          if (!$installer.Contains($resource, [StringComparison]::Ordinal)) { throw 'Lynn’s icon is missing from the installer.' }
           $name = "Lynn-$version-windows-x64-setup.exe"
           New-Item -ItemType Directory -Path distribution | Out-Null
           Copy-Item $files[0].FullName "distribution/$name"
@@ -73,7 +79,7 @@ jobs:
       - name: Install AppImage build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libsecret-tools
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libsecret-tools xvfb xauth xdotool
       - name: Set up Rust
         run: |
           rustup toolchain install 1.100.1 --profile minimal --component rustfmt
@@ -96,6 +102,16 @@ jobs:
           cd distribution
           printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"package-check","version":"1"}}}' |
             timeout 30s "./$name" --entertainment-mcp | jq -e '.id == 1 and .result.serverInfo.name == "lynn-entertainment"'
+          dbus-run-session -- xvfb-run -a env WEBKIT_DISABLE_DMABUF_RENDERER=1 bash -eu -c '
+            timeout 35s "$1" >appimage-startup.log 2>&1 &
+            launch=$!
+            trap '\''kill "$launch" 2>/dev/null || true'\'' EXIT
+            if ! timeout 25s xdotool search --sync --onlyvisible --name "^Lynn$"; then
+              cat appimage-startup.log
+              exit 1
+            fi
+          ' _ "./$name"
+          rm appimage-startup.log
           sha256sum -- "$name" > "$name.sha256"
       - uses: actions/upload-artifact@v6
         with:

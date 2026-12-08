@@ -345,6 +345,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn context_retains_older_turns_and_visual_followups_ignore_local_actions() {
+        let dir = tempfile::tempdir().unwrap();
+        let chat =
+            Conversation::open(&dir.path().join("conversation.sqlite3"), "one-user").unwrap();
+        for number in 0..25 {
+            let id = chat.start(&format!("question {number}")).unwrap();
+            chat.finish(id, "Answer.").unwrap();
+        }
+        let id = chat.start_with_shared_view("What can you see?").unwrap();
+        chat.finish(id, "A browser.").unwrap();
+        let action = chat.start_selected_action("Switch tabs").unwrap();
+        chat.finish(action, "Opened the tab.").unwrap();
+        assert!(chat.last_question_used_shared_view().unwrap());
+        let id = chat.start_with_shared_view("What about now?").unwrap();
+        let input = chat.input(id).unwrap();
+        assert_eq!(input.first().unwrap()["content"], "question 0");
+        assert_eq!(input.last().unwrap()["content"], "What about now?");
+        assert!(input
+            .iter()
+            .all(|message| message["content"] != "Switch tabs"));
+        chat.start("Tell me a joke").unwrap();
+        assert!(!chat.last_question_used_shared_view().unwrap());
+    }
+
+    #[test]
     fn shared_view_turn_is_identifiable_without_saving_or_resending_the_frame() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("chat.sqlite");
