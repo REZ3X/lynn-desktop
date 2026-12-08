@@ -12,7 +12,7 @@ Choose **Preview Lynn on desktop** to see her move and react to your taps withou
 
 Choose an eligible ChatGPT Plus or Pro account or a Gemini API key from Google AI Studio. Add a second connection and switch between them under **Options → Active AI**. Each connection has its own local chat and saved note. Gemini uses the quota and billing tied to your key. Google may use unpaid API inputs to improve its products. [OpenAI sign-in eligibility](https://developers.openai.com/siwc/quickstart) · [Gemini API terms](https://ai.google.dev/gemini-api/terms)
 
-The Linux x64 AppImage preview needs an X11-capable desktop. Mark it executable and run it. Install `libsecret-tools` and use a desktop with an unlocked Secret Service keyring to save AI credentials. Windows provides native window perching, media controls, and live screen sharing.
+The Linux x64 AppImage preview needs an X11-capable desktop with standard OpenGL, EGL and Wayland client libraries. Mark it executable and run it. If FUSE is unavailable, run the AppImage with `--appimage-extract-and-run`. Install `libsecret-tools` and use a desktop with an unlocked Secret Service keyring to save AI credentials. Windows provides native window perching, media controls, and live screen sharing.
 
 ## What you can do
 

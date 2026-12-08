@@ -53,7 +53,7 @@ jobs:
           $iconOffset = [BitConverter]::ToInt32($icon, 18)
           $resource = [Convert]::ToHexString($icon, $iconOffset, $iconSize)
           $installer = [Convert]::ToHexString([IO.File]::ReadAllBytes($files[0].FullName))
-          if (!$installer.Contains($resource, [StringComparison]::Ordinal)) { throw 'Lynn’s icon is missing from the installer.' }
+          if (!$installer.Contains($resource, [StringComparison]::Ordinal)) { throw 'The Lynn icon is missing from the installer.' }
           $name = "Lynn-$version-windows-x64-setup.exe"
           New-Item -ItemType Directory -Path distribution | Out-Null
           Copy-Item $files[0].FullName "distribution/$name"
