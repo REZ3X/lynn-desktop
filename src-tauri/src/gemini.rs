@@ -135,7 +135,9 @@ fn request(
             "description": tool["description"],
             "parametersJsonSchema": tool["parameters"]
         }]}]);
-        body["toolConfig"] = if execute {
+        body["toolConfig"] = if execute && scope == Scope::AskForView {
+            json!({"functionCallingConfig": {"mode": "AUTO"}})
+        } else if execute {
             json!({"functionCallingConfig": {"mode": "ANY", "allowedFunctionNames": [tool["name"]]}})
         } else {
             json!({"functionCallingConfig": {"mode": "NONE"}})
@@ -250,6 +252,10 @@ pub fn reply(
                 None,
             ),
         };
+        if scope == Scope::AskForView {
+            let _ = delta(result.clone());
+            return Ok((result, Expression::Neutral));
+        }
         messages.push(json!({"role": "model", "parts": [part]}));
         let mut function_result = json!({"name": name, "response": {"result": result}});
         if let Some(id) = call["id"].as_str() {

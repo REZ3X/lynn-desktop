@@ -275,6 +275,7 @@ pub fn watch_panels(
         }
     }
     let show_reply = visible
+        && !chat_open
         && overlay.state::<Reply>().0.lock().is_ok_and(|reply| {
             reply
                 .as_ref()

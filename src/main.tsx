@@ -129,8 +129,10 @@ function ReplyBubble() {
 type AiProvider = 'chatgpt' | 'gemini';
 type ConnectionStatus = { connected: boolean; account: string | null; registered: boolean;
   chatgpt: boolean; gemini: boolean; provider: AiProvider | null; screenSharing?: boolean };
-type Turn = { id: number; prompt: string; reply: string | null; proactive?: boolean; sharedView?: boolean; attachmentKind?: Attachment['kind'] | null; choice?: { question: string; options: string[] } };
-type ChatRequest = { kind: 'send'; prompt: string; attachment?: Attachment; includeSharedView?: boolean } | { kind: 'retry'; id: number } | { kind: 'choose'; sourceTurn: number; number: number };
+type Turn = { id: number; prompt: string; reply: string | null; proactive?: boolean; sharedView?: boolean; attachmentKind?: Attachment['kind'] | null;
+  follow_up?: 'share' | 'answer_with_view' | 'pick_video'; choice?: { question: string; options: string[] } };
+type ChatRequest = { kind: 'send'; prompt: string; attachment?: Attachment; includeSharedView?: boolean } | { kind: 'retry'; id: number }
+  | { kind: 'choose'; sourceTurn: number; number: number } | { kind: 'answer_with_view'; sourceTurn: number };
 
 function Controls({ surface }: { surface: 'setup' | 'chat' | 'preview' }) {
   const isChat = surface === 'chat';
@@ -152,12 +154,14 @@ function Controls({ surface }: { surface: 'setup' | 'chat' | 'preview' }) {
   const [sending, setSending] = useState<ChatRequest | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
   const [options, setOptions] = useState(false);
+  const [sharingPicker, setSharingPicker] = useState<'start' | number | null>(null);
+  const [dismissedShareTurn, setDismissedShareTurn] = useState<number | null>(null);
   const log = useRef<HTMLDivElement>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
   const settingsButton = useRef<HTMLButtonElement>(null);
   const busy = useRef(false);
   const focusRequested = useRef(false);
-  const dismiss = () => { void invoke('dismiss_chat').catch(console.error); };
+  const dismiss = () => { setSharingPicker(null); void invoke('dismiss_chat').catch(console.error); };
   const promptBytes = new TextEncoder().encode(prompt.trim()).length;
   const lastUserTurn = turns.findLast(turn => !turn.proactive)?.id;
   useEffect(() => {
@@ -194,6 +198,7 @@ function Controls({ surface }: { surface: 'setup' | 'chat' | 'preview' }) {
       }
     };
     const ready = isChat ? listen<boolean>('chat-opened', event => {
+      setSharingPicker(null);
       focusRequested.current = !event.payload;
       setOptions(event.payload);
       if (event.payload) settingsButton.current?.focus();
@@ -415,14 +420,25 @@ function Controls({ surface }: { surface: 'setup' | 'chat' | 'preview' }) {
   if (isChat) return <main className="floating-chat" aria-label="Chat with Lynn">
     <header className="chat-header">
       <h1>Lynn</h1>
-      <button type="button" ref={settingsButton} className="chat-header-action" aria-label={options ? 'Back to chat' : 'Options'} title={options ? 'Back to chat' : 'Options'} aria-expanded={options}
+      <button type="button" ref={settingsButton} className="chat-header-action" aria-label={options || sharingPicker !== null ? 'Back to chat' : 'Options'} title={options || sharingPicker !== null ? 'Back to chat' : 'Options'} aria-expanded={options || sharingPicker !== null}
         aria-controls="chat-options" onClick={() => {
-          focusRequested.current = options;
-          setOptions(!options);
-        }}><ChatIcon name={options ? 'back' : 'settings'} /></button>
+          if (sharingPicker !== null) setSharingPicker(null);
+          else {
+            focusRequested.current = options;
+            setOptions(!options);
+          }
+        }}><ChatIcon name={options || sharingPicker !== null ? 'back' : 'settings'} /></button>
       <button type="button" className="chat-close" aria-label="Close chat" title="Close chat" onClick={dismiss}><ChatIcon name="close" /></button>
     </header>
-    {options ? <div className="chat-options" id="chat-options">
+    {sharingPicker !== null ? <div className="chat-options" id="chat-options">
+      <WindowSharingPanel sharing={sharing} connected={Boolean(connection?.connected)} provider={connection?.provider === 'gemini' ? 'Gemini' : 'ChatGPT'}
+        onCancel={() => setSharingPicker(null)} answerAfterSharing={typeof sharingPicker === 'number'}
+        onStarted={() => {
+          const sourceTurn = sharingPicker;
+          setSharingPicker(null);
+          if (typeof sourceTurn === 'number') void send({ kind: 'answer_with_view', sourceTurn });
+        }} />
+    </div> : options ? <div className="chat-options" id="chat-options">
       <button className="spot-button" onClick={() => {
         void invoke('find_another_spot').catch(error => setStatus(String(error)));
       }}>Find another spot</button>
@@ -463,7 +479,16 @@ function Controls({ surface }: { surface: 'setup' | 'chat' | 'preview' }) {
                   </button>
                 </li>)}
               </ol>
-            </div> : turn.reply !== null ? <p className="chat-lynn">{turn.proactive && <span className="chat-proactive-label">Lynn started the conversation</span>}{turn.reply}</p>
+            </div> : sending?.kind === 'answer_with_view' && sending.sourceTurn === turn.id ? <p className="chat-lynn">{reply || 'Lynn is looking at your shared view…'}</p>
+              : turn.reply !== null ? <div className="chat-lynn"><p>{turn.proactive && <span className="chat-proactive-label">Lynn started the conversation</span>}{turn.reply}</p>
+                {turn.id === lastUserTurn && turn.follow_up === 'pick_video' && <button type="button" className="chat-action" disabled={pending} onClick={() => { void send({ kind: 'send', prompt: 'Play a surprise video' }); }}>Surprise me</button>}
+                {turn.id === lastUserTurn && dismissedShareTurn !== turn.id && (turn.follow_up === 'answer_with_view' || (turn.follow_up === 'share' && !sharing.title)) &&
+                  <div className="flex flex-wrap items-baseline gap-2"><button type="button" className="chat-action" disabled={pending || !connection?.connected} onClick={() => {
+                    if (turn.follow_up === 'answer_with_view' && sharing.title) void send({ kind: 'answer_with_view', sourceTurn: turn.id });
+                    else setSharingPicker(turn.follow_up === 'answer_with_view' ? turn.id : 'start');
+                  }}>{sharing.title ? 'Answer with shared view' : 'Choose what to share'}</button>
+                  <button type="button" className="quiet-button" disabled={pending} onClick={() => setDismissedShareTurn(turn.id)}>Cancel</button></div>}
+              </div>
               : sending?.kind === 'retry' && sending.id === turn.id ? <p className="chat-lynn">{reply || 'Lynn is replying…'}</p>
               : <p className="chat-interrupted">{turn.sharedView ? 'Reply interrupted. Send a new message for a fresh view.' : 'Reply interrupted'} {!turn.sharedView && turn.id === lastUserTurn &&
                 <button className="quiet-button" disabled={pending || !connection?.connected} onClick={() => { void send({ kind: 'retry', id: turn.id }); }}>Retry</button>}</p>}
@@ -504,9 +529,10 @@ function Controls({ surface }: { surface: 'setup' | 'chat' | 'preview' }) {
               <button type="button" className="compose-icon" aria-label="Attach file" title="Attach file"
                 disabled={pending || readingAttachment || !connection?.connected}
                 onClick={() => filePicker.current?.click()}><ChatIcon name="attach" /></button>
-              {sharing.title && <button type="button" className="compose-icon" aria-label="Include shared view" title="Include shared view"
-                aria-pressed={includeSharedView} disabled={pending || Boolean(attachment)}
-                onClick={() => setIncludeSharedView(!includeSharedView)}><ChatIcon name="screen" /></button>}
+              {connection?.screenSharing !== false && connection?.connected && <button type="button" className="compose-icon"
+                aria-label={sharing.title ? 'Include shared view' : 'Choose what to share'} title={sharing.title ? 'Include shared view' : 'Choose what to share'}
+                aria-pressed={sharing.title ? includeSharedView : undefined} disabled={pending || Boolean(attachment)}
+                onClick={() => { if (sharing.title) setIncludeSharedView(!includeSharedView); else setSharingPicker('start'); }}><ChatIcon name="screen" /></button>}
               {includeSharedView && <span className="view-included">Shared view</span>}
               {readingAttachment && <span className="view-included" role="status">Reading file…</span>}
               <button className="compose-send" aria-label="Send" title="Send" disabled={pending || readingAttachment || !connection?.connected

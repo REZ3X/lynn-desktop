@@ -17,6 +17,30 @@ pub struct TurnChoice {
     pub options: Vec<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FollowUp {
+    Share,
+    AnswerWithView,
+    PickVideo,
+}
+
+impl FollowUp {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Share => "share",
+            Self::AnswerWithView => "answer_with_view",
+            Self::PickVideo => "pick_video",
+        }
+    }
+
+    fn parse(key: Option<String>) -> Option<Self> {
+        [Self::Share, Self::AnswerWithView, Self::PickVideo]
+            .into_iter()
+            .find(|action| key.as_deref() == Some(action.key()))
+    }
+}
+
 #[derive(Serialize)]
 pub struct Turn {
     pub id: i64,
@@ -29,6 +53,8 @@ pub struct Turn {
     pub attachment_kind: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub choice: Option<TurnChoice>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub follow_up: Option<FollowUp>,
 }
 
 pub struct Conversation<'a> {
@@ -51,8 +77,16 @@ impl<'a> Conversation<'a> {
         CREATE TABLE IF NOT EXISTS conversation_browser_actions (
             turn_id INTEGER PRIMARY KEY REFERENCES conversation_turns(id) ON DELETE CASCADE
         );
+        CREATE TABLE IF NOT EXISTS conversation_youtube_videos (
+            turn_id INTEGER PRIMARY KEY REFERENCES conversation_turns(id) ON DELETE CASCADE,
+            video_id TEXT NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS conversation_shared_views (
             turn_id INTEGER PRIMARY KEY REFERENCES conversation_turns(id) ON DELETE CASCADE
+        );
+        CREATE TABLE IF NOT EXISTS conversation_followups (
+            turn_id INTEGER PRIMARY KEY REFERENCES conversation_turns(id) ON DELETE CASCADE,
+            action TEXT NOT NULL
         );
         CREATE TABLE IF NOT EXISTS companion_memory (
             account TEXT PRIMARY KEY,
@@ -74,7 +108,8 @@ impl<'a> Conversation<'a> {
                 FROM conversation_images WHERE turn_id = conversation_turns.id
             ), EXISTS(
                 SELECT 1 FROM conversation_shared_views WHERE turn_id = conversation_turns.id
-            ) FROM conversation_turns
+            ), (SELECT action FROM conversation_followups WHERE turn_id = conversation_turns.id)
+            FROM conversation_turns
             WHERE account = ?1 ORDER BY id DESC LIMIT ?2",
         )?;
         let mut turns = stmt
@@ -87,6 +122,7 @@ impl<'a> Conversation<'a> {
                     attachment_kind: row.get(3)?,
                     shared_view: row.get(4)?,
                     choice: None,
+                    follow_up: FollowUp::parse(row.get(5)?),
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -154,6 +190,38 @@ impl<'a> Conversation<'a> {
         )
     }
 
+    pub fn latest_follow_up(&self) -> rusqlite::Result<Option<(i64, FollowUp)>> {
+        let row = self.db.query_row(
+            "SELECT id, (SELECT action FROM conversation_followups WHERE turn_id = conversation_turns.id)
+            FROM conversation_turns WHERE account = ?1 AND prompt <> '' ORDER BY id DESC LIMIT 1",
+            [self.account], |row| Ok((row.get(0)?, FollowUp::parse(row.get(1)?))),
+        ).optional()?;
+        Ok(row.and_then(|(id, action)| action.map(|action| (id, action))))
+    }
+
+    pub fn resume_shared_question(&self, id: i64) -> rusqlite::Result<bool> {
+        let tx = self.db.unchecked_transaction()?;
+        let updated = tx.execute(
+            "UPDATE conversation_turns SET reply = NULL WHERE id = ?1 AND account = ?2
+            AND id = (SELECT MAX(id) FROM conversation_turns WHERE account = ?2 AND prompt <> '')
+            AND EXISTS (SELECT 1 FROM conversation_followups WHERE turn_id = ?1 AND action = 'answer_with_view')",
+            params![id, self.account],
+        )?;
+        if updated != 1 {
+            return Ok(false);
+        }
+        tx.execute(
+            "DELETE FROM conversation_followups WHERE turn_id = ?1",
+            [id],
+        )?;
+        tx.execute(
+            "INSERT INTO conversation_shared_views (turn_id) VALUES (?1)",
+            [id],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
     pub fn add_proactive_reply(&self, reply: &str) -> rusqlite::Result<()> {
         self.db.execute(
             "INSERT INTO conversation_turns (account, prompt, reply) VALUES (?1, '', ?2)",
@@ -217,10 +285,33 @@ impl<'a> Conversation<'a> {
     ) -> rusqlite::Result<String> {
         // Claim the turn before invoking the OS. A retry after a closed app cannot open another tab.
         if self.claim_browser_action(id)? {
-            Ok(action.outcome(opener))
+            let mut handed_off = false;
+            let reply = action.outcome(|url| {
+                let result = opener(url);
+                handed_off = result.is_ok();
+                result
+            });
+            if let Some(video) = action.video_id().filter(|_| handed_off) {
+                self.db.execute(
+                    "INSERT INTO conversation_youtube_videos (turn_id, video_id) VALUES (?1, ?2)",
+                    params![id, video],
+                )?;
+            }
+            Ok(reply)
         } else {
             Ok("This browser request was already attempted. Send it again if you want me to reopen it.".into())
         }
+    }
+
+    pub fn last_youtube_video(&self) -> rusqlite::Result<Option<String>> {
+        self.db
+            .query_row(
+                "SELECT video_id FROM conversation_youtube_videos JOIN conversation_turns
+            ON id = turn_id WHERE account = ?1 ORDER BY turn_id DESC LIMIT 1",
+                [self.account],
+                |row| row.get(0),
+            )
+            .optional()
     }
 
     pub fn claim_browser_action(&self, id: i64) -> rusqlite::Result<bool> {
@@ -320,7 +411,17 @@ impl<'a> Conversation<'a> {
     }
 
     pub fn finish(&self, id: i64, reply: &str) -> rusqlite::Result<()> {
-        if self.db.execute(
+        self.finish_with_follow_up(id, reply, None)
+    }
+
+    pub fn finish_with_follow_up(
+        &self,
+        id: i64,
+        reply: &str,
+        follow_up: Option<FollowUp>,
+    ) -> rusqlite::Result<()> {
+        let tx = self.db.unchecked_transaction()?;
+        if tx.execute(
             "UPDATE conversation_turns SET reply = ?3 WHERE account = ?1
             AND id = ?2 AND reply IS NULL",
             params![self.account, id, reply],
@@ -328,7 +429,13 @@ impl<'a> Conversation<'a> {
         {
             return Err(rusqlite::Error::QueryReturnedNoRows);
         }
-        Ok(())
+        if let Some(action) = follow_up {
+            tx.execute(
+                "INSERT INTO conversation_followups (turn_id, action) VALUES (?1, ?2)",
+                params![id, action.key()],
+            )?;
+        }
+        tx.commit()
     }
 
     pub fn clear(&self) -> rusqlite::Result<()> {
@@ -343,6 +450,46 @@ impl<'a> Conversation<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sharing_offer_resumes_only_the_latest_owned_question_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("conversation.sqlite3");
+        let chat = Conversation::open(&path, "owner").unwrap();
+        let first = chat.start("What is on my screen?").unwrap();
+        chat.finish_with_follow_up(
+            first,
+            "Please share a view.",
+            Some(FollowUp::AnswerWithView),
+        )
+        .unwrap();
+        let second = chat.start("Who is in this window?").unwrap();
+        chat.finish_with_follow_up(
+            second,
+            "Please share a view.",
+            Some(FollowUp::AnswerWithView),
+        )
+        .unwrap();
+        assert_eq!(
+            chat.latest_follow_up().unwrap(),
+            Some((second, FollowUp::AnswerWithView))
+        );
+        assert!(!chat.resume_shared_question(first).unwrap());
+        assert!(!Conversation::open(&path, "other")
+            .unwrap()
+            .resume_shared_question(second)
+            .unwrap());
+        assert!(!chat.used_shared_view(second).unwrap());
+        assert!(chat.resume_shared_question(second).unwrap());
+        assert!(!chat.resume_shared_question(second).unwrap());
+        let turn = chat.recent().unwrap().pop().unwrap();
+        assert!(turn.shared_view);
+        assert!(turn.reply.is_none() && turn.follow_up.is_none());
+        assert_eq!(
+            chat.input(second).unwrap().last().unwrap()["content"],
+            "Who is in this window?"
+        );
+    }
 
     #[test]
     fn context_retains_older_turns_and_visual_followups_ignore_local_actions() {

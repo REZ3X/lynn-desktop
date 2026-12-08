@@ -224,6 +224,99 @@ pub enum SharedViewRequest {
     Capture,
 }
 
+#[derive(PartialEq, Eq)]
+pub enum SharingCommand {
+    Start,
+    Stop,
+}
+
+pub fn sharing_command(prompt: &str) -> Option<SharingCommand> {
+    let command = crate::browser_action::chat_command(prompt).to_ascii_lowercase();
+    let command = command
+        .strip_suffix(" please")
+        .map_or(command.as_str(), |text| text.trim_end_matches(','));
+    match command {
+        "turn screen sharing on" | "turn window sharing on" => return Some(SharingCommand::Start),
+        "turn screen sharing off" | "turn window sharing off" => return Some(SharingCommand::Stop),
+        _ => {}
+    }
+    let (verb, source) = [
+        "turn on ",
+        "turn off ",
+        "start ",
+        "stop ",
+        "enable ",
+        "disable ",
+        "share ",
+        "can i share ",
+    ]
+    .into_iter()
+    .find_map(|verb| command.strip_prefix(verb).map(|source| (verb, source)))?;
+    let source = source.trim();
+    let direct_share = matches!(verb, "share " | "can i share ");
+    let matches_source = if direct_share {
+        matches!(
+            source,
+            "my screen"
+                | "my window"
+                | "a window"
+                | "a display"
+                | "a screen"
+                | "my display"
+                | "this window"
+                | "this screen"
+                | "the screen"
+                | "the window"
+        )
+    } else {
+        matches!(
+            source,
+            "sharing"
+                | "screen sharing"
+                | "window sharing"
+                | "display sharing"
+                | "sharing my screen"
+                | "sharing my window"
+                | "sharing my display"
+                | "sharing this window"
+                | "sharing this screen"
+                | "sharing the screen"
+                | "sharing the window"
+        )
+    };
+    matches_source.then_some(if matches!(verb, "turn off " | "stop " | "disable ") {
+        SharingCommand::Stop
+    } else {
+        SharingCommand::Start
+    })
+}
+
+pub fn may_need_shared_view(prompt: &str) -> bool {
+    let prompt = prompt.to_ascii_lowercase();
+    let words = prompt
+        .split(|character: char| !character.is_alphanumeric())
+        .collect::<Vec<_>>();
+    let reference = [
+        "this", "that", "here", "screen", "window", "browser", "tab", "video", "page", "display",
+    ];
+    let question = [
+        "what",
+        "where",
+        "which",
+        "who",
+        "see",
+        "look",
+        "describe",
+        "read",
+        "identify",
+        "click",
+        "explain",
+        "recognize",
+    ];
+    reference.iter().any(|word| words.contains(word))
+        && question.iter().any(|word| words.contains(word))
+}
+
 pub fn shared_view_request(
     prompt: &str,
     explicitly_included: bool,
@@ -269,6 +362,53 @@ pub fn png_url(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chat_sharing_commands_are_explicit_and_separate_from_visual_questions() {
+        assert!(sharing_command("Can you turn on screen sharing?") == Some(SharingCommand::Start));
+        assert!(sharing_command("Please stop sharing my window") == Some(SharingCommand::Stop));
+        assert!(sharing_command("Can I share my screen?") == Some(SharingCommand::Start));
+        assert!(sharing_command("Don't stop sharing").is_none());
+        assert!(sharing_command("What is on my screen?").is_none());
+        assert!(may_need_shared_view("Which button do I click here?"));
+        assert!(!may_need_shared_view("What time is it?"));
+    }
+
+    #[test]
+    fn sharing_wording_matrix_requires_a_direct_start_or_stop_request() {
+        for prefix in ["", "please ", "could you ", "can you "] {
+            for subject in [
+                "sharing",
+                "screen sharing",
+                "window sharing",
+                "sharing my screen",
+                "sharing the window",
+            ] {
+                for ending in ["", "?", ", please."] {
+                    for (verb, expected) in [
+                        ("start", SharingCommand::Start),
+                        ("turn on", SharingCommand::Start),
+                        ("enable", SharingCommand::Start),
+                        ("stop", SharingCommand::Stop),
+                        ("turn off", SharingCommand::Stop),
+                        ("disable", SharingCommand::Stop),
+                    ] {
+                        let prompt = format!("{prefix}{verb} {subject}{ending}");
+                        assert!(sharing_command(&prompt) == Some(expected), "{prompt}");
+                    }
+                }
+            }
+        }
+        for prompt in [
+            "I said start sharing",
+            "Don't stop sharing",
+            "What does 'turn on screen sharing' mean?",
+            "You previously said stop sharing",
+            "stop sharingplease",
+        ] {
+            assert!(sharing_command(prompt).is_none(), "{prompt}");
+        }
+    }
 
     #[test]
     fn only_visual_questions_implicitly_reference_an_active_shared_view() {

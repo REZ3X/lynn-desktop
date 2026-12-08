@@ -14,13 +14,16 @@ use tiny_http::{Method, Server};
 use url::Url;
 use uuid::Uuid;
 
-use crate::browser_action::{self, BrowserIntent};
-use crate::conversation::{Conversation, Turn, TurnChoice, MAX_MEMORY_BYTES, MAX_MESSAGE_BYTES};
+use crate::browser_action::{self, BrowserIntent, ChatVideo};
+use crate::conversation::{
+    Conversation, FollowUp, Turn, TurnChoice, MAX_MEMORY_BYTES, MAX_MESSAGE_BYTES,
+};
 use crate::credential_store::CredentialStore;
 use crate::entertainment::{self, Outcome, PendingChoice, Request};
 use crate::expression::{Expression, ReplyPrefix};
 use crate::gemini;
 use crate::harness::{self, Action, Scope};
+use crate::media::SharingCommand;
 use crate::response_stream::read_response;
 
 const ISSUER: &str = "https://auth.openai.com";
@@ -633,7 +636,11 @@ fn open_response(
     if let Some((scope, allow_call)) = tools {
         body["tools"] = scope.tools();
         body["parallel_tool_calls"] = json!(false);
-        body["tool_choice"] = json!(if allow_call { "required" } else { "none" });
+        body["tool_choice"] = json!(match (allow_call, scope) {
+            (false, _) => "none",
+            (true, Scope::AskForView) => "auto",
+            (true, _) => "required",
+        });
     }
     let request = http
         .post(format!("{RESOURCE}/responses"))
@@ -737,6 +744,12 @@ fn execute_action(
     turn: i64,
     window: &WebviewWindow,
 ) -> Result<(String, Option<Expression>), String> {
+    if matches!(action, Action::AskForView) {
+        return Ok((
+            "I’ll need a view to answer that. Choose what you’d like to share.".into(),
+            None,
+        ));
+    }
     if let Action::Browse(action) = action {
         return chat
             .open_browser(turn, action, |url| open::that(url))
@@ -750,7 +763,7 @@ fn execute_action(
         return Ok(("I already tried this action.".into(), None));
     }
     let (text, mood) = match action {
-        Action::Browse(_) => unreachable!(),
+        Action::Browse(_) | Action::AskForView => unreachable!(),
         Action::Perch => {
             let moved =
                 tauri::Emitter::emit_to(window, "companion", "find-another-spot", ()).is_ok();
@@ -1082,6 +1095,10 @@ pub enum ChatRequest {
     Retry {
         id: i64,
     },
+    AnswerWithView {
+        #[serde(rename = "sourceTurn")]
+        source_turn: i64,
+    },
 }
 
 fn conversation_error(_: rusqlite::Error) -> String {
@@ -1224,7 +1241,9 @@ pub async fn chat_reply(
         }
         let chat = Conversation::open(&path.join("conversation.sqlite3"), &account)
             .map_err(conversation_error)?;
-        let (id, shared_frame, guide_sharing, selected) = match request {
+        let latest_follow_up = chat.latest_follow_up().map_err(conversation_error)?;
+        let awaiting_video = latest_follow_up.is_some_and(|(_, kind)| kind == FollowUp::PickVideo);
+        let (id, shared_frame, guide_sharing, sharing_command, selected) = match request {
             ChatRequest::Send {
                 prompt,
                 attachment,
@@ -1240,14 +1259,19 @@ pub async fn chat_reply(
                 if attachment.is_some() && include_shared_view {
                     return Err("Send the attachment and shared view in separate messages.".into());
                 }
-                let has_other_context = attachment.is_some() || Request::from_chat(prompt).is_some();
+                let sharing_command = if attachment.is_none() { crate::media::sharing_command(prompt) } else { None };
+                let sharing_active = crate::window_sharing::active_for_account(window.app_handle(), &account);
+                let known_action = Request::from_chat(prompt).is_some();
+                let visual_request = crate::media::refers_to_shared_view(prompt);
+                let has_other_context = attachment.is_some() || (known_action && !visual_request);
                 let visual_followup = !has_other_context
                     && crate::media::refers_to_visual_followup(prompt)
                     && chat.last_question_used_shared_view().map_err(conversation_error)?;
-                let view_request = crate::media::shared_view_request(
-                    prompt, include_shared_view || visual_followup, has_other_context,
-                    crate::window_sharing::active_for_account(window.app_handle(), &account),
-                );
+                let view_request = if sharing_command.is_some() {
+                    crate::media::SharedViewRequest::None
+                } else {
+                    crate::media::shared_view_request(prompt, include_shared_view || visual_followup, has_other_context, sharing_active)
+                };
                 let shared_frame = if view_request == crate::media::SharedViewRequest::Capture {
                     Some(crate::window_sharing::capture_for_chat(window.app_handle(), &account)?)
                 } else {
@@ -1268,7 +1292,17 @@ pub async fn chat_reply(
                 } else {
                     chat.start(prompt).map_err(conversation_error)?
                 };
-                (id, shared_frame, view_request == crate::media::SharedViewRequest::Guide, None)
+                (id, shared_frame, view_request == crate::media::SharedViewRequest::Guide, sharing_command, None)
+            }
+            ChatRequest::AnswerWithView { source_turn } => {
+                if latest_follow_up != Some((source_turn, FollowUp::AnswerWithView)) {
+                    return Err("That sharing request is no longer current. Ask your question again.".into());
+                }
+                let frame = crate::window_sharing::capture_for_chat(window.app_handle(), &account)?;
+                if !chat.resume_shared_question(source_turn).map_err(conversation_error)? {
+                    return Err("That sharing request is no longer current. Ask your question again.".into());
+                }
+                (source_turn, Some(frame), false, None, None)
             }
             ChatRequest::Choose { source_turn, number } => {
                 let index = number.checked_sub(1).ok_or("Pick one of the numbered options.")?;
@@ -1277,7 +1311,7 @@ pub async fn chat_reply(
                     .and_then(|choice| choice.candidates.get(index).map(|candidate| candidate.label()))
                     .ok_or("That choice expired. Ask me to find the targets again.")?;
                 let id = chat.start_selected_action(&format!("I choose {label}")).map_err(conversation_error)?;
-                (id, None, false, Some((source_turn, index)))
+                (id, None, false, None, Some((source_turn, index)))
             }
             ChatRequest::Retry { id }
                 if chat.is_latest_unanswered(id).map_err(conversation_error)? =>
@@ -1285,7 +1319,7 @@ pub async fn chat_reply(
                 if chat.used_shared_view(id).map_err(conversation_error)? {
                     return Err("Send a new message to use a fresh view of the screen.".into());
                 }
-                (id, None, false, None)
+                (id, None, false, None, None)
             }
             ChatRequest::Retry { .. } => {
                 return Err("Only the most recent unanswered message can be retried.".into())
@@ -1301,15 +1335,40 @@ pub async fn chat_reply(
             Some(window.state::<PendingChoice>().take_candidate(&account, source_turn, index)
                 .map_or_else(|| "That choice expired. Ask me to find the targets again.".into(),
                     |(request, candidate)| entertainment::perform(&request, &candidate).text()))
-        } else if !has_media && !guide_sharing && !already_attempted {
+        } else if !has_media && !guide_sharing && !already_attempted && sharing_command.is_none() {
             run_chat_entertainment(&window, &chat, &account, id, &prompt)?
         } else {
             None
         };
-        let (reply, expression) = if guide_sharing {
+        let browser_request = if !has_media && !guide_sharing && !already_attempted && sharing_command.is_none() && local_reply.is_none() {
+            let previous = chat.last_youtube_video().map_err(conversation_error)?;
+            browser_action::chat_video(&prompt, awaiting_video, previous.as_deref()).or_else(|| match browser_action::from_message(&prompt) {
+                BrowserIntent::Open(action) => Some(ChatVideo::Open(action)),
+                _ => None,
+            })
+        } else { None };
+        let mut follow_up = None;
+        let (reply, expression) = if let Some(command) = sharing_command {
+            let active = crate::window_sharing::active_for_account(window.app_handle(), &account);
+            let text = match command {
+                SharingCommand::Stop if active => {
+                    crate::window_sharing::stop(window.app_handle());
+                    "Screen sharing is off."
+                }
+                SharingCommand::Stop => "Screen sharing is already off.",
+                SharingCommand::Start if !cfg!(windows) => "Live screen sharing is available in the Windows app. You can attach a screenshot here.",
+                SharingCommand::Start if active => "You’re already sharing a view. Use Screen sharing in Options to switch sources.",
+                SharingCommand::Start => {
+                    follow_up = Some(FollowUp::Share);
+                    "Choose the window or display you want to share."
+                }
+            };
+            (text.into(), Expression::Neutral)
+        } else if guide_sharing {
             (
                 if cfg!(windows) {
-                    "I can take a look once you share a view. Go to Options → Screen sharing, choose the window or display you want me to see, select Start sharing, then ask me again. Pick a display if you’ll switch between apps."
+                    follow_up = Some(FollowUp::AnswerWithView);
+                    "I can answer once you share a view. Choose a display if you plan to switch between apps."
                 } else {
                     "You can attach a screenshot for me to look at. Live screen sharing is available in the Windows app."
                 }.into(),
@@ -1323,6 +1382,15 @@ pub async fn chat_reply(
         } else if let Some(reply) = local_reply {
             chat.claim_browser_action(id).map_err(conversation_error)?;
             (reply, Expression::Neutral)
+        } else if let Some(request) = browser_request {
+            let reply = match request {
+                ChatVideo::Open(action) => chat.open_browser(id, action, |url| open::that(url)).map_err(conversation_error)?,
+                ChatVideo::Ask => {
+                    follow_up = Some(FollowUp::PickVideo);
+                    "What should I put on instead? Give me a title or creator, or let me pick.".into()
+                }
+            };
+            (reply, Expression::Neutral)
         } else if !has_media
             && matches!(
                 browser_action::from_message(&prompt),
@@ -1331,14 +1399,23 @@ pub async fn chat_reply(
         {
             (browser_action::UNSUPPORTED.to_owned(), Expression::Neutral)
         } else {
-            let scope = (!has_media).then(|| Scope::from_prompt(&prompt)).flatten();
+            let scope = (!has_media).then(|| {
+                Scope::from_prompt(&prompt).or_else(|| {
+                    (cfg!(windows) && crate::media::may_need_shared_view(&prompt)).then_some(Scope::AskForView)
+                })
+            }).flatten();
             let mut input = chat.input(id).map_err(conversation_error)?;
             if let Some(frame) = &shared_frame {
                 crate::media::add_shared_view(&mut input, &prompt, &frame.png, frame.source_kind())?;
             }
             let allowed = || provider_unchanged() && chat_enabled() && shared_frame
                 .as_ref().is_none_or(|frame| frame.can_send(window.app_handle()));
-            let execute = |action| execute_action(action, &chat, id, &window);
+            let execute = |action| {
+                if matches!(action, Action::AskForView) {
+                    follow_up = Some(FollowUp::AnswerWithView);
+                }
+                execute_action(action, &chat, id, &window)
+            };
             if selected_gemini(profile.as_ref(), gemini.as_ref()) {
                 gemini::reply(&gemini.as_ref().ok_or("Connect Gemini first.")?.key,
                     CHAT_INSTRUCTIONS, &input, scope, &prompt, allowed,
@@ -1350,7 +1427,11 @@ pub async fn chat_reply(
                 stream_reply(session, input, uses_vision, scope, &prompt, delta, &allowed, execute)?
             }
         };
-        chat.finish(id, &reply).map_err(conversation_error)?;
+        if follow_up.is_some() {
+            chat.finish_with_follow_up(id, &reply, follow_up).map_err(conversation_error)?;
+        } else {
+            chat.finish(id, &reply).map_err(conversation_error)?;
+        }
         if !provider_unchanged() {
             return Err("The AI connection changed. Open the selected provider’s chat to continue.".into());
         }

@@ -1,6 +1,8 @@
 use url::Url;
 
 pub const UNSUPPORTED: &str = "I can open supported YouTube, Netflix, Spotify, and Twitch links.";
+pub const VIDEO_HANDOFF: &str =
+    "I sent the YouTube video to your browser. If it doesn’t start on its own, press Play.";
 
 pub enum BrowserIntent {
     None,
@@ -11,6 +13,11 @@ pub enum BrowserIntent {
 pub struct BrowserAction {
     destination: Url,
     service: Service,
+}
+
+pub enum ChatVideo {
+    Open(BrowserAction),
+    Ask,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,9 +40,29 @@ impl Service {
 }
 
 impl BrowserAction {
+    pub fn video_id(&self) -> Option<String> {
+        (self.service == Service::YouTube && self.destination.path() == "/watch")
+            .then(|| {
+                self.destination
+                    .query_pairs()
+                    .find(|(name, _)| name == "v")
+                    .map(|(_, value)| value.into_owned())
+            })
+            .flatten()
+    }
+
     pub fn outcome(&self, open_browser: impl FnOnce(&str) -> std::io::Result<()>) -> String {
         let name = self.service.name();
         match open_browser(self.destination.as_str()) {
+            Ok(()) if self.destination.path() == "/results" => {
+                format!("I opened {name} search results so you can pick a video.")
+            }
+            Ok(())
+                if self.service == Service::YouTube
+                    && matches!(self.destination.path(), "/watch") =>
+            {
+                VIDEO_HANDOFF.into()
+            }
             Ok(()) => format!("I sent {name} to your browser."),
             Err(_) => format!("I couldn’t open {name} in your browser."),
         }
@@ -91,17 +118,180 @@ pub fn entertainment_search(service: Service, query: &str) -> Option<BrowserActi
 }
 
 pub fn surprise_video() -> Option<BrowserAction> {
-    const PICKS: [&str; 3] = ["aqz-KE-bpKQ", "YE7VzlLtp-4", "R6MlUcmOul8"];
+    surprise_video_after(None)
+}
+
+fn surprise_video_after(previous: Option<&str>) -> Option<BrowserAction> {
+    const PICKS: [&str; 3] = ["aqz-KE-bpKQ", "eRsGyueVLvQ", "R6MlUcmOul8"];
+    pick_video(&PICKS, previous)
+}
+
+fn pick_video(picks: &[&str], previous: Option<&str>) -> Option<BrowserAction> {
+    let picks = picks
+        .iter()
+        .copied()
+        .filter(|pick| Some(*pick) != previous)
+        .collect::<Vec<_>>();
     let mut seed = [0_u8; 1];
     getrandom::fill(&mut seed).ok()?;
     validated(&format!(
         "https://www.youtube.com/watch?v={}",
-        PICKS[usize::from(seed[0]) % PICKS.len()]
+        picks[usize::from(seed[0]) % picks.len()]
     ))
 }
 
+pub fn chat_command(message: &str) -> String {
+    let text = message
+        .trim()
+        .trim_end_matches(['.', '?', '!'])
+        .replace('’', "'");
+    let mut command = text.as_str();
+    while let Some(prefix) = [
+        "please ",
+        "can you ",
+        "could you ",
+        "would you ",
+        "help me to ",
+        "help me ",
+        "i want you to ",
+        "i'd like you to ",
+    ]
+    .into_iter()
+    .find(|prefix| command.to_ascii_lowercase().starts_with(prefix))
+    {
+        command = command[prefix.len()..].trim_start();
+    }
+    command.to_owned()
+}
+
+pub fn chat_video(
+    message: &str,
+    awaiting_choice: bool,
+    previous: Option<&str>,
+) -> Option<ChatVideo> {
+    let command = chat_command(message);
+    let lower = command.to_ascii_lowercase();
+    if lower.contains(['\r', '\n'])
+        || lower.split_whitespace().any(|word| {
+            matches!(
+                word.trim_matches(|c: char| ",.!?()".contains(c)),
+                "don't" | "not" | "never" | "without" | "cancel"
+            )
+        })
+    {
+        return None;
+    }
+    if matches!(
+        lower.as_str(),
+        "change video" | "change the video" | "switch video" | "put on another video"
+    ) {
+        return Some(ChatVideo::Ask);
+    }
+    let youtube_request = [
+        "open youtube in my browser",
+        "open youtube",
+        "go to youtube",
+        "launch youtube",
+    ]
+    .into_iter()
+    .find_map(|opening| {
+        let rest = lower.strip_prefix(opening)?;
+        [" and then ", " and ", ", then ", " then "]
+            .into_iter()
+            .find(|join| rest.starts_with(join))
+            .map(|join| opening.len() + join.len())
+    });
+    let request = youtube_request
+        .map_or(command.as_str(), |offset| &command[offset..])
+        .trim_start();
+    let lower_request = request.to_ascii_lowercase();
+    let action_prefix = [
+        "play ",
+        "play me ",
+        "try to play ",
+        "try and play ",
+        "try playing ",
+        "put on ",
+        "pick ",
+        "open ",
+    ]
+    .into_iter()
+    .filter(|prefix| lower_request.starts_with(prefix))
+    .max_by_key(|prefix| prefix.len());
+    let request = action_prefix
+        .map(|prefix| &request[prefix.len()..])
+        .or((awaiting_choice
+            || (lower_request.starts_with("any ") && lower_request.ends_with("'s video")))
+        .then_some(request));
+    let selection = request?.trim();
+    let normalized = selection.to_ascii_lowercase();
+    if matches!(
+        normalized.as_str(),
+        "a random video"
+            | "random video"
+            | "any video"
+            | "a random youtube video"
+            | "random youtube video"
+            | "a surprise video"
+            | "surprise video"
+            | "something on youtube"
+            | "a random video on youtube"
+            | "random video on youtube"
+    ) || (awaiting_choice
+        && matches!(normalized.as_str(), "anything" | "surprise me" | "whatever"))
+    {
+        return surprise_video_after(previous).map(ChatVideo::Open);
+    }
+    let creator = normalized
+        .strip_suffix("'s video")
+        .map(|creator| creator.strip_prefix("any ").unwrap_or(creator))
+        .or_else(|| normalized.strip_prefix("a video by "))
+        .or_else(|| normalized.strip_prefix("anything by "))
+        .or_else(|| normalized.strip_prefix("something by "));
+    if let Some(creator) = creator.filter(|creator| !creator.trim().is_empty()) {
+        return if creator == "markiplier" {
+            // Verified public uploads from Markiplier’s YouTube channel.
+            pick_video(&["iOztnsBPrAA", "dlSw0OicMII"], previous).map(ChatVideo::Open)
+        } else {
+            entertainment_search(Service::YouTube, &format!("{creator} videos"))
+                .map(ChatVideo::Open)
+        };
+    }
+    let explicit_youtube = youtube_request.is_some() && action_prefix.is_some();
+    if !explicit_youtube && (!awaiting_choice || message.trim_end().ends_with('?')) {
+        return None;
+    }
+    if selection.contains("://") {
+        return validated(selection)
+            .filter(|action| action.service == Service::YouTube)
+            .map(ChatVideo::Open);
+    }
+    if !selection.is_empty()
+        && ![
+            "thanks",
+            "thank you",
+            "hi",
+            "hello",
+            "hey",
+            "no",
+            "okay",
+            "ok",
+            "nevermind",
+        ]
+        .contains(&normalized.as_str())
+        && ![
+            "how ", "what ", "who ", "why ", "when ", "where ", "tell me ", "i ", "you ",
+        ]
+        .iter()
+        .any(|prefix| normalized.starts_with(prefix))
+    {
+        return entertainment_search(Service::YouTube, selection).map(ChatVideo::Open);
+    }
+    None
+}
+
 pub fn from_message(message: &str) -> BrowserIntent {
-    let message = message.trim();
+    let message = chat_command(message);
     let lower = message.to_ascii_lowercase();
     let Some(prefix) = ["please open ", "can you open ", "could you open ", "open "]
         .into_iter()
@@ -241,6 +431,134 @@ fn validated(raw: &str) -> Option<BrowserAction> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reported_video_requests_execute_or_offer_a_specific_next_step() {
+        for prompt in [
+            "open youtube and try to play any markiplier's video",
+            "Please open YouTube and try and play any Markiplier’s video.",
+        ] {
+            let Some(ChatVideo::Open(video)) = chat_video(prompt, false, Some("iOztnsBPrAA"))
+            else {
+                panic!("Expected a local video handoff for {prompt}");
+            };
+            assert_eq!(video.video_id().as_deref(), Some("dlSw0OicMII"));
+        }
+        assert!(chat_video(
+            "open youtube and don't try to play any markiplier's video",
+            false,
+            None
+        )
+        .is_none());
+        assert!(matches!(
+            chat_video("change video", false, None),
+            Some(ChatVideo::Ask)
+        ));
+        let Some(ChatVideo::Open(random)) =
+            chat_video("help me to open youtube and play random video", false, None)
+        else {
+            panic!("Expected a browser handoff")
+        };
+        let id = random.video_id().unwrap();
+        let Some(ChatVideo::Open(next)) = chat_video("Play a surprise video", true, Some(&id))
+        else {
+            panic!("Expected a different video")
+        };
+        assert_ne!(next.video_id().as_deref(), Some(id.as_str()));
+        let Some(ChatVideo::Open(creator)) =
+            chat_video("any markiplier's video", true, Some("iOztnsBPrAA"))
+        else {
+            panic!("Expected a verified creator upload")
+        };
+        assert_eq!(creator.video_id().as_deref(), Some("dlSw0OicMII"));
+        assert_eq!(
+            random.outcome(|url| {
+                assert!(url.starts_with("https://www.youtube.com/watch?v="));
+                Ok(())
+            }),
+            VIDEO_HANDOFF
+        );
+        assert!(chat_video("don't play any video", true, None).is_none());
+        assert!(chat_video("https://untrusted.test/", true, None).is_none());
+        assert!(chat_video("how are you?", true, None).is_none());
+    }
+
+    #[test]
+    fn youtube_wording_matrix_routes_to_validated_destinations_without_screen_context() {
+        let prefixes = ["", "please ", "can you ", "help me to ", "I'd like you to "];
+        let openings = [
+            "open youtube",
+            "open YouTube in my browser",
+            "go to YouTube",
+            "launch YouTube",
+        ];
+        let joins = [" and ", " and then ", ", then ", " then "];
+        let actions = [
+            "play ",
+            "play me ",
+            "try to play ",
+            "try and play ",
+            "try playing ",
+            "pick ",
+            "put on ",
+        ];
+        let videos = [
+            "any Markiplier’s video",
+            "a video by Markiplier",
+            "a random video",
+            "a surprise video",
+            "something by an unfamiliar creator",
+            "a film about ocean wildlife",
+        ];
+        for prefix in prefixes {
+            for opening in openings {
+                for join in joins {
+                    for action in actions {
+                        for topic in videos {
+                            for ending in ["", "?", "."] {
+                                let prompt =
+                                    format!("{prefix}{opening}{join}{action}{topic}{ending}");
+                                let Some(ChatVideo::Open(video)) =
+                                    chat_video(&prompt, false, Some("iOztnsBPrAA"))
+                                else {
+                                    panic!("No browser handoff for {prompt:?}");
+                                };
+                                assert_eq!(
+                                    video.destination.host_str(),
+                                    Some("www.youtube.com"),
+                                    "{prompt}"
+                                );
+                                if topic.contains("Markiplier") {
+                                    assert_eq!(
+                                        video.video_id().as_deref(),
+                                        Some("dlSw0OicMII"),
+                                        "{prompt}"
+                                    );
+                                } else if topic.contains("creator") || topic.contains("wildlife") {
+                                    assert_eq!(video.destination.path(), "/results", "{prompt}");
+                                } else {
+                                    assert_eq!(video.destination.path(), "/watch", "{prompt}");
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for prompt in [
+            "Don't open YouTube and play a random video",
+            "I said open YouTube and play a random video",
+            "What happens if I open YouTube and play a random video?",
+            "Open YouTube and never play a random video",
+            "Open YouTube and play https://invalid.test/video",
+            "Open YouTube\nand play a random video",
+        ] {
+            assert!(
+                chat_video(prompt, false, None).is_none(),
+                "Unexpected handoff for {prompt:?}"
+            );
+        }
+    }
 
     #[test]
     fn only_direct_user_requests_for_supported_destinations_are_actions() {
