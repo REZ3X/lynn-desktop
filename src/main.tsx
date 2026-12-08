@@ -5,6 +5,8 @@ import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { idlePose, useOverlayMovement } from './overlay-movement.ts';
 import { MemoryPanel } from './memory-panel.tsx';
+import { ChatIcon } from './chat-icon.tsx';
+import { type Attachment, attachmentLabels, attachmentPrompt, fileTypes, readAttachment } from './chat-attachment.ts';
 import { useWindowSharing, WindowSharingPanel } from './window-sharing.tsx';
 import type { Gesture, Placement } from './movement.ts';
 import avatarUrl from './assets/lynn.vrm?url';
@@ -24,45 +26,79 @@ function BundledAvatar({ motion, visible = true, gesture = null }: { motion: Pla
     }).then(setAvatar).catch(() => { if (!controller.signal.aborted) setError(true); });
     return () => controller.abort();
   }, []);
-  if (!visible) return null;
+  const [mounted, setMounted] = useState(visible);
+  useEffect(() => {
+    if (visible) {
+      setMounted(true);
+      return;
+    }
+    const unload = setTimeout(() => setMounted(false), 1500);
+    return () => clearTimeout(unload);
+  }, [visible]);
+  if (!visible && !mounted) return null;
   if (error) return <span className="model-marker" role="alert">Could not load Lynn’s avatar.</span>;
   const loading = <span className="model-marker" role="status">Loading Lynn…</span>;
   return avatar ? <Suspense fallback={loading}><Avatar bytes={avatar} motion={motion} gesture={gesture} /></Suspense> : loading;
 }
 
+function useCompanionChatEnabled() {
+  const [enabled, setEnabled] = useState(false);
+  useEffect(() => {
+    let active = true;
+    let received = false;
+    const subscription = listen<boolean>('companion-chat-enabled', event => {
+      received = true;
+      if (active) setEnabled(event.payload);
+    });
+    void subscription.then(() => invoke<boolean>('companion_chat_enabled')).then(connected => {
+      if (active && !received) setEnabled(connected);
+    }).catch(console.error);
+    return () => {
+      active = false;
+      void subscription.then(stop => stop()).catch(console.error);
+    };
+  }, []);
+  return enabled;
+}
+
 function Overlay() {
-  const movement = useOverlayMovement();
-  const sharing = useWindowSharing();
+  const chatEnabled = useCompanionChatEnabled();
+  const movement = useOverlayMovement(chatEnabled);
+  const sharing = useWindowSharing(chatEnabled);
   const [tap, setTap] = useState<Gesture | null>(null);
   const [expression, setExpression] = useState<Gesture | null>(null);
   useEffect(() => {
+    if (!chatEnabled) {
+      setExpression(null);
+      return;
+    }
     const subscription = listen<string>('reply-expression', event => {
       const mood = event.payload;
       setExpression(mood === 'annoyed' || mood === 'shy' || mood === 'delighted'
         ? { kind: mood, at: performance.now() } : null);
     });
     return () => { void subscription.then(stop => stop()).catch(console.error); };
-  }, []);
+  }, [chatEnabled]);
   const gesture = [tap, movement.glance, expression].reduce<Gesture | null>(
     (latest, candidate) => candidate && (!latest || candidate.at > latest.at) ? candidate : latest, null);
 
-  return <button className="companion" aria-label={sharing.title ? 'Open Lynn, window sharing active' : 'Open Lynn'} data-grabbing={movement.grabbing}
+  return <button className="companion" aria-label={chatEnabled ? (sharing.title ? 'Open Lynn, screen sharing active' : 'Open Lynn') : 'Lynn avatar preview'} data-grabbing={movement.grabbing}
     data-pose={movement.motion.pose}
     onPointerDown={movement.onPointerDown} onPointerMove={movement.onPointerMove}
     onPointerUp={event => movement.release(event)} onPointerCancel={event => movement.release(event, true)}
     onLostPointerCapture={event => movement.release(event, true)}
     onContextMenu={event => {
       event.preventDefault();
-      void invoke('show_chat', { options: true }).catch(console.error);
+      if (chatEnabled) void invoke('show_chat', { options: true }).catch(console.error);
     }}
     onClick={event => {
       if (event.detail === 0 || !movement.suppressClick.current) {
         setTap({ kind: 'tap', at: performance.now() });
-        void invoke('show_chat').catch(console.error);
+        if (chatEnabled) void invoke('show_chat').catch(console.error);
       }
     }}>
     <BundledAvatar motion={movement.motion} visible={movement.visible} gesture={gesture} />
-    {sharing.title && <span className="sharing-indicator">Window sharing</span>}
+    {chatEnabled && sharing.title && <span className="sharing-indicator">Screen sharing</span>}
   </button>;
 }
 
@@ -92,8 +128,8 @@ function ReplyBubble() {
 }
 
 type ConnectionStatus = { connected: boolean; account: string | null; registered: boolean };
-type Turn = { id: number; prompt: string; reply: string | null; hasImage?: boolean };
-type ChatRequest = { kind: 'send'; prompt: string; image?: string } | { kind: 'retry'; id: number };
+type Turn = { id: number; prompt: string; reply: string | null; proactive?: boolean; sharedView?: boolean; attachmentKind?: Attachment['kind'] | null; choice?: { question: string; options: string[] } };
+type ChatRequest = { kind: 'send'; prompt: string; attachment?: Attachment; includeSharedView?: boolean } | { kind: 'retry'; id: number } | { kind: 'choose'; sourceTurn: number; number: number };
 
 function Controls({ surface }: { surface: 'setup' | 'chat' | 'preview' }) {
   const isChat = surface === 'chat';
@@ -107,9 +143,10 @@ function Controls({ surface }: { surface: 'setup' | 'chat' | 'preview' }) {
   const [reply, setReply] = useState('');
   const [turns, setTurns] = useState<Turn[]>([]);
   const [prompt, setPrompt] = useState('');
-  const [attachment, setAttachment] = useState<{ name: string; image: string } | null>(null);
-  const [readingImage, setReadingImage] = useState(false);
-  const imagePicker = useRef<HTMLInputElement>(null);
+  const [includeSharedView, setIncludeSharedView] = useState(false);
+  const [attachment, setAttachment] = useState<{ name: string; value: Attachment } | null>(null);
+  const [readingAttachment, setReadingAttachment] = useState(false);
+  const filePicker = useRef<HTMLInputElement>(null);
   const [sending, setSending] = useState<ChatRequest | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
   const [options, setOptions] = useState(false);
@@ -120,6 +157,7 @@ function Controls({ surface }: { surface: 'setup' | 'chat' | 'preview' }) {
   const focusRequested = useRef(false);
   const dismiss = () => { void invoke('dismiss_chat').catch(console.error); };
   const promptBytes = new TextEncoder().encode(prompt.trim()).length;
+  const lastUserTurn = turns.findLast(turn => !turn.proactive)?.id;
   useEffect(() => {
     if (!native) return;
     let active = true;
@@ -139,7 +177,7 @@ function Controls({ surface }: { surface: 'setup' | 'chat' | 'preview' }) {
         return;
       }
       try {
-        if (result.registered && isChat) {
+        if (result.connected && isChat) {
           const history = await invoke<Turn[]>('chat_history');
           if (canUpdate()) setTurns(history);
         }
@@ -149,7 +187,7 @@ function Controls({ surface }: { surface: 'setup' | 'chat' | 'preview' }) {
         if (canUpdate()) {
           setSavedConnectionError(false);
           setConnection(result);
-          if (!result.registered) setTurns([]);
+          if (!result.connected) setTurns([]);
         }
       }
     };
@@ -159,9 +197,11 @@ function Controls({ surface }: { surface: 'setup' | 'chat' | 'preview' }) {
       if (event.payload) settingsButton.current?.focus();
       else composer.current?.focus();
       void load();
-    }) : null;
+    }) : surface === 'setup' ? listen('setup-opened', () => { void load(); }) : null;
+    const proactive = isChat ? listen('proactive-chat', () => { void load(); }) : null;
     if (ready) void ready.then(load).catch(console.error);
     else void load();
+    if (proactive) void proactive.catch(console.error);
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && !event.isComposing) dismiss();
     };
@@ -170,8 +210,9 @@ function Controls({ surface }: { surface: 'setup' | 'chat' | 'preview' }) {
       active = false;
       window.removeEventListener('keydown', onKeyDown);
       if (ready) void ready.then(stop => stop()).catch(console.error);
+      if (proactive) void proactive.then(stop => stop()).catch(console.error);
     };
-  }, [isChat]);
+  }, [isChat, surface]);
 
   useEffect(() => {
     if (focusRequested.current && !options && !pending && connection?.connected) {
@@ -179,6 +220,10 @@ function Controls({ surface }: { surface: 'setup' | 'chat' | 'preview' }) {
       focusRequested.current = false;
     }
   }, [connection, options, pending]);
+
+  useEffect(() => {
+    if (!sharing.title) setIncludeSharedView(false);
+  }, [sharing.title]);
 
   useEffect(() => {
     if (log.current) log.current.scrollTop = log.current.scrollHeight;
@@ -191,21 +236,18 @@ function Controls({ surface }: { surface: 'setup' | 'chat' | 'preview' }) {
       setStatus(String(error));
     }
   };
-  const attachImage = (file?: File) => {
+  const attach = async (file?: File) => {
     if (!file) return;
-    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type) || file.size > 5 * 1024 * 1024) {
-      setStatus('Choose a PNG, JPEG, or WebP image up to 5 MB.');
-      return;
-    }
-    setReadingImage(true);
+    setReadingAttachment(true);
     setStatus('');
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') setAttachment({ name: file.name, image: reader.result });
-    };
-    reader.onerror = () => setStatus('Could not read this image.');
-    reader.onloadend = () => setReadingImage(false);
-    reader.readAsDataURL(file);
+    try {
+      setAttachment(await readAttachment(file));
+      setIncludeSharedView(false);
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : 'Could not read this attachment.');
+    } finally {
+      setReadingAttachment(false);
+    }
   };
   const checkConnection = async (action: 'connect' | 'disconnect') => {
     busy.current = true;
@@ -217,7 +259,7 @@ function Controls({ surface }: { surface: 'setup' | 'chat' | 'preview' }) {
         const result = await invoke<ConnectionStatus>('preview_connect');
         setConnection(result);
         if (isChat) setTurns(await invoke<Turn[]>('chat_history'));
-        setStatus(result.connected ? 'ChatGPT plan access granted.' : 'ChatGPT did not grant all permissions Lynn needs.');
+        setStatus(result.connected ? 'ChatGPT plan access granted.' : 'ChatGPT hasn’t granted plan access. Use an eligible Plus or Pro account and allow plan usage.');
         if (result.connected) {
           if (isChat) {
             focusRequested.current = true;
@@ -239,6 +281,7 @@ function Controls({ surface }: { surface: 'setup' | 'chat' | 'preview' }) {
     }
   };
   const send = async (request: ChatRequest) => {
+    if (busy.current) return;
     busy.current = true;
     setPending(true);
     focusRequested.current = true;
@@ -252,6 +295,7 @@ function Controls({ surface }: { surface: 'setup' | 'chat' | 'preview' }) {
       if (request.kind === 'send') {
         setPrompt('');
         setAttachment(null);
+        setIncludeSharedView(false);
       }
     } catch (error) {
       setStatus(String(error));
@@ -303,18 +347,19 @@ function Controls({ surface }: { surface: 'setup' | 'chat' | 'preview' }) {
             </button>}
         </div>
       </section>
-      {!isChat && !connection?.connected && <button className="quiet-button mt-3 w-fit" onClick={() => { void openOverlay(); }}>Preview Lynn on desktop</button>}
+      {surface === 'setup' && !connection?.connected && <button className="setup-preview" disabled={pending}
+        onClick={() => { void openOverlay(); }}>Preview Lynn on desktop</button>}
   </>;
 
   if (isChat) return <main className="floating-chat" aria-label="Chat with Lynn">
     <header className="chat-header">
       <h1>Lynn</h1>
-      <button type="button" ref={settingsButton} className="chat-header-action" aria-expanded={options}
+      <button type="button" ref={settingsButton} className="chat-header-action" aria-label={options ? 'Back to chat' : 'Options'} title={options ? 'Back to chat' : 'Options'} aria-expanded={options}
         aria-controls="chat-options" onClick={() => {
           focusRequested.current = options;
           setOptions(!options);
-        }}>{options ? 'Back to chat' : 'Options'}</button>
-      <button type="button" className="chat-close" aria-label="Close chat" onClick={dismiss}>×</button>
+        }}><ChatIcon name={options ? 'back' : 'settings'} /></button>
+      <button type="button" className="chat-close" aria-label="Close chat" title="Close chat" onClick={dismiss}><ChatIcon name="close" /></button>
     </header>
     {options ? <div className="chat-options" id="chat-options">
       <button className="spot-button" onClick={() => {
@@ -334,59 +379,76 @@ function Controls({ surface }: { surface: 'setup' | 'chat' | 'preview' }) {
         <div ref={log} className="chat-log" role="log" aria-label="Lynn conversation">
           {!connection?.connected ? connectionPanel
             : !turns.length && !sending && <div className="chat-empty">
-              <span>Hey, I’m here.</span><p>Say hello, share an image, or ask me to open something to watch.</p>
+              <span>Hey, I’m here.</span><p>Say hello, share a file, or ask me to find something to watch.</p>
               <div className="chat-examples">
-                {['Open YouTube', 'Open Netflix'].map(example => <button key={example} type="button"
-                  disabled={pending || readingImage} onClick={() => {
-                    if (attachment || prompt.trim()) {
-                      setPrompt(example);
-                      composer.current?.focus();
-                    } else void send({ kind: 'send', prompt: example });
+                {["What’s playing?", 'Find cozy videos on YouTube', 'List entertainment tabs', 'Play a surprise video'].map(example =>
+                  <button key={example} type="button" disabled={pending || readingAttachment} onClick={() => {
+                    setPrompt(example);
+                    composer.current?.focus();
                   }}>{example}</button>)}
               </div>
             </div>}
-          {turns.map((turn, index) => <div className="chat-turn" key={turn.id}>
-            <p className="chat-user">{turn.hasImage && <span className="chat-image-label">Image attached</span>}{turn.prompt}</p>
-            {turn.reply !== null ? <p className="chat-lynn">{turn.reply}</p>
+          {turns.map(turn => <div className="chat-turn" key={turn.id}>
+            {!turn.proactive && <p className="chat-user">{turn.sharedView && <span className="chat-image-label">Shared view</span>}{turn.attachmentKind && <span className="chat-image-label">{attachmentLabels[turn.attachmentKind]}</span>}{turn.prompt}</p>}
+            {turn.choice ? <div className="chat-lynn chat-clarification">
+              <p>{turn.choice.question}</p>
+              <ol aria-label="Entertainment choices">
+                {turn.choice.options.map((label, index) => <li key={index}>
+                  <button type="button" disabled={pending || !connection?.connected}
+                    onClick={() => { void send({ kind: 'choose', sourceTurn: turn.id, number: index + 1 }); }}>
+                    <span className="choice-number" aria-hidden="true">{index + 1}</span><span>{label}</span>
+                  </button>
+                </li>)}
+              </ol>
+            </div> : turn.reply !== null ? <p className="chat-lynn">{turn.proactive && <span className="chat-proactive-label">Lynn started the conversation</span>}{turn.reply}</p>
               : sending?.kind === 'retry' && sending.id === turn.id ? <p className="chat-lynn">{reply || 'Lynn is replying…'}</p>
-              : <p className="chat-interrupted">Reply interrupted {index === turns.length - 1 &&
+              : <p className="chat-interrupted">{turn.sharedView ? 'Reply interrupted. Send a new message for a fresh view.' : 'Reply interrupted'} {!turn.sharedView && turn.id === lastUserTurn &&
                 <button className="quiet-button" disabled={pending || !connection?.connected} onClick={() => { void send({ kind: 'retry', id: turn.id }); }}>Retry</button>}</p>}
           </div>)}
+          {sending?.kind === 'choose' && <p className="chat-lynn" role="status">Checking that choice…</p>}
           {sending?.kind === 'send' && <div className="chat-turn">
-            <p className="chat-user">{sending.image && <span className="chat-image-label">Image attached</span>}{sending.prompt}</p>
+            <p className="chat-user">{sending.attachment && <span className="chat-image-label">{attachmentLabels[sending.attachment.kind]}</span>}{sending.prompt}</p>
             <p className="chat-lynn">{reply || 'Lynn is replying…'}</p>
           </div>}
         </div>
         <form className="chat-composer" onSubmit={event => {
           event.preventDefault();
-          if (connection?.connected && !pending && !readingImage && (promptBytes > 0 || attachment) && promptBytes <= 4000) {
-            void send({ kind: 'send', prompt: prompt.trim() || 'What do you see in this image?', image: attachment?.image });
+          if (connection?.connected && !pending && !readingAttachment && (promptBytes > 0 || attachment) && promptBytes <= 4000) {
+            void send({ kind: 'send', prompt: prompt.trim() || (attachment && attachmentPrompt(attachment.value)) || '', attachment: attachment?.value, includeSharedView: includeSharedView && Boolean(sharing.title) });
           }
         }}>
-          <div className="compose-attachment">
-            <input ref={imagePicker} type="file" hidden accept="image/png,image/jpeg,image/webp" onChange={event => {
-              attachImage(event.target.files?.[0]);
+          <div className="composer-field">
+            <input ref={filePicker} type="file" hidden accept={fileTypes} onChange={event => {
+              void attach(event.target.files?.[0]);
               event.target.value = '';
             }} />
-            {attachment ? <>
-              <img src={attachment.image} alt="" />
-              <span title={attachment.name}>{attachment.name}</span>
-              <button type="button" className="quiet-button" disabled={pending}
-                onClick={() => setAttachment(null)}>Remove image</button>
-            </> : <button type="button" className="quiet-button" disabled={pending || readingImage || !connection?.connected}
-              onClick={() => imagePicker.current?.click()}>{readingImage ? 'Reading image…' : 'Attach image'}</button>}
-          </div>
-          <div className="chat-compose">
-          <textarea ref={composer} className="chat-input" aria-label="Message Lynn" placeholder="Message Lynn" rows={2} value={prompt}
-            onKeyDown={event => {
-              if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
-                event.preventDefault();
-                event.currentTarget.form?.requestSubmit();
-              }
-            }}
-            disabled={pending || !connection?.connected} onChange={event => setPrompt(event.target.value)} />
-          <button className="primary" disabled={pending || readingImage || !connection?.connected
-            || (!attachment && promptBytes === 0) || promptBytes > 4000}>Send</button>
+            {attachment && <div className="compose-attachment">
+              {attachment.value.kind === 'image' ? <img src={attachment.value.data} alt="" />
+                : attachment.value.kind === 'video' ? <img src={attachment.value.frames[0]} alt="" /> : <ChatIcon name="file" />}
+              <span title={attachment.name}>{attachment.name}{attachment.value.kind === 'video' ? ' · frames only' : ''}</span>
+              <button type="button" className="compose-icon" aria-label="Remove file" title="Remove file"
+                disabled={pending} onClick={() => setAttachment(null)}><ChatIcon name="close" /></button>
+            </div>}
+            <textarea ref={composer} className="chat-input" aria-label="Message Lynn" placeholder="Message Lynn" rows={2} value={prompt}
+              onKeyDown={event => {
+                if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                  event.preventDefault();
+                  event.currentTarget.form?.requestSubmit();
+                }
+              }}
+              disabled={pending || !connection?.connected} onChange={event => setPrompt(event.target.value)} />
+            <div className="chat-compose">
+              <button type="button" className="compose-icon" aria-label="Attach file" title="Attach file"
+                disabled={pending || readingAttachment || !connection?.connected}
+                onClick={() => filePicker.current?.click()}><ChatIcon name="attach" /></button>
+              {sharing.title && <button type="button" className="compose-icon" aria-label="Include shared view" title="Include shared view"
+                aria-pressed={includeSharedView} disabled={pending || Boolean(attachment)}
+                onClick={() => setIncludeSharedView(!includeSharedView)}><ChatIcon name="screen" /></button>}
+              {includeSharedView && <span className="view-included">Shared view</span>}
+              {readingAttachment && <span className="view-included" role="status">Reading file…</span>}
+              <button className="compose-send" aria-label="Send" title="Send" disabled={pending || readingAttachment || !connection?.connected
+                || (!attachment && promptBytes === 0) || promptBytes > 4000}><ChatIcon name="send" /></button>
+            </div>
           </div>
         </form>
         {promptBytes > 4000 && <p className="panel-status" role="status">This message exceeds 4,000 bytes.</p>}
@@ -394,9 +456,34 @@ function Controls({ surface }: { surface: 'setup' | 'chat' | 'preview' }) {
     {status && <p className="panel-status" role="status">{status}</p>}
   </main>;
 
+  if (surface === 'setup') return <main className="setup">
+    <header className="setup-header">
+      <div>
+        <p className="setup-brand">Entertainment Harness Research Project</p>
+        <h1>Lynn</h1>
+        <p className="setup-lede">A companion for whatever you’re watching next.</p>
+      </div>
+      <div className="setup-avatar" aria-hidden="true"><BundledAvatar motion={idlePose} /></div>
+    </header>
+    <div className="setup-content" aria-busy={pending}>
+      {connectionPanel}
+      <div className="setup-plan">
+        <p>AI features require an eligible <strong>ChatGPT Plus or Pro</strong> account.</p>
+        <details>
+          <summary>What your plan covers</summary>
+          <p>Chat and AI screen comments use your plan’s allowance. Images, PDFs, and shared views need a compatible model. Lynn reads video clips as still frames.</p>
+          <p>Playback and tab controls run locally after sign-in. Support depends on Windows and your browser.</p>
+        </details>
+      </div>
+      {!connection?.connected && <p className="setup-preview-note">Desktop preview is available without signing in. Lynn can roam and react to taps.</p>}
+      <p className="setup-privacy">Your conversation lives on this device. Messages and attachments you send are processed by ChatGPT.</p>
+      {status && <p className="setup-status" role="status">{status}</p>}
+    </div>
+  </main>;
+
   return <main className="workbench mx-auto grid min-h-screen max-w-2xl content-start px-6 py-6">
     <h1 className="mb-3 text-5xl font-semibold tracking-tight">Lynn</h1>
-    {surface === 'setup' ? connectionPanel : <>
+    <>
       <p className="text-sm">Browser preview. Use the Windows app to try perching on another window.</p>
       <section className="stage mt-5" aria-label="Avatar preview">
         <div className="preview-model"><BundledAvatar motion={pose} gesture={previewGesture} /></div>
@@ -405,7 +492,7 @@ function Controls({ surface }: { surface: 'setup' | 'chat' | 'preview' }) {
           <button onClick={() => setPreviewGesture({ kind: 'tap', at: performance.now() })}>Tap</button>
         </div>
       </section>
-    </>}
+    </>
     <p className="mt-3 text-sm" role="status">{status}</p>
   </main>;
 }

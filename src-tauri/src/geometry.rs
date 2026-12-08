@@ -266,8 +266,13 @@ pub fn desktop(
                 let zoomed = IsZoomed(hwnd) != 0;
                 let captioned =
                     GetWindowLongPtrW(hwnd, GWL_STYLE) as u32 & WS_CAPTION == WS_CAPTION;
-                let fullscreen = fullscreen_frame(bounds, rect(info.rcMonitor), captioned, zoomed);
-                ((!fullscreen && !zoomed).then_some(bounds), fullscreen)
+                let covers_monitor =
+                    fullscreen_frame(bounds, rect(info.rcMonitor), captioned, zoomed);
+                let capture_ui = covers_monitor && is_capture_process(process);
+                (
+                    (!covers_monitor && !zoomed && !capture_ui).then_some(bounds),
+                    covers_monitor && !capture_ui,
+                )
             } else {
                 (None, false)
             }
@@ -381,11 +386,6 @@ pub fn landing_windows(area: Rect) -> Vec<Rect> {
 
 #[cfg(windows)]
 pub fn app_comment(ledge: Option<Rect>, variant: u8) -> &'static str {
-    use windows_sys::Win32::Foundation::CloseHandle;
-    use windows_sys::Win32::System::Threading::{
-        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
-        PROCESS_QUERY_LIMITED_INFORMATION,
-    };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GetForegroundWindow, GetWindowThreadProcessId,
     };
@@ -404,28 +404,70 @@ pub fn app_comment(ledge: Option<Rect>, variant: u8) -> &'static str {
             }
         }
     }
+    crate::ambient::app_comment(&process_image(process).unwrap_or_default(), variant)
+}
+
+#[cfg(windows)]
+fn is_capture_process(process: u32) -> bool {
+    process_image(process).is_some_and(|name| {
+        matches!(
+            name.as_str(),
+            "screenclippinghost.exe" | "snippingtool.exe" | "screensketch.exe"
+        )
+    })
+}
+
+#[cfg(windows)]
+pub fn capture_overlay_active() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetForegroundWindow, GetWindowThreadProcessId,
+    };
+    let mut process = 0;
+    unsafe {
+        let foreground = GetForegroundWindow();
+        if !foreground.is_null() {
+            GetWindowThreadProcessId(foreground, &mut process);
+        }
+    }
+    is_capture_process(process)
+}
+
+#[cfg(not(windows))]
+pub fn capture_overlay_active() -> bool {
+    false
+}
+
+#[cfg(windows)]
+pub(crate) fn process_image(process: u32) -> Option<String> {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+        PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
     if process == 0 || process == std::process::id() {
-        return crate::ambient::app_comment("", variant);
+        return None;
     }
     let mut path = [0_u16; 1024];
     let mut length = path.len() as u32;
     let found = unsafe {
         let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process);
         if handle.is_null() {
-            return crate::ambient::app_comment("", variant);
+            return None;
         }
         let result =
             QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, path.as_mut_ptr(), &mut length);
         CloseHandle(handle);
         result != 0
     };
-    if found {
+    found.then(|| {
         let executable = String::from_utf16_lossy(&path[..length as usize]);
-        let filename = executable.rsplit(['\\', '/']).next().unwrap_or_default();
-        crate::ambient::app_comment(&filename.to_ascii_lowercase(), variant)
-    } else {
-        crate::ambient::app_comment("", variant)
-    }
+        executable
+            .rsplit(['\\', '/'])
+            .next()
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+    })
 }
 
 #[cfg(not(windows))]

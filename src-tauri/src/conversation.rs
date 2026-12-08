@@ -3,7 +3,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::path::Path;
 
-use crate::browser_action::BrowserAction;
+use crate::{browser_action::BrowserAction, media::Attachment};
 
 const RECENT_TURNS: i64 = 40;
 const CONTEXT_TURNS: i64 = 12;
@@ -11,12 +11,23 @@ pub const MAX_MESSAGE_BYTES: usize = 4000;
 pub const MAX_MEMORY_BYTES: usize = 1200;
 
 #[derive(Serialize)]
+pub struct TurnChoice {
+    pub question: String,
+    pub options: Vec<String>,
+}
+
+#[derive(Serialize)]
 pub struct Turn {
     pub id: i64,
     pub prompt: String,
+    pub proactive: bool,
+    #[serde(rename = "sharedView")]
+    pub shared_view: bool,
     pub reply: Option<String>,
-    #[serde(rename = "hasImage")]
-    pub has_image: bool,
+    #[serde(rename = "attachmentKind")]
+    pub attachment_kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub choice: Option<TurnChoice>,
 }
 
 pub struct Conversation<'a> {
@@ -39,6 +50,9 @@ impl<'a> Conversation<'a> {
         CREATE TABLE IF NOT EXISTS conversation_browser_actions (
             turn_id INTEGER PRIMARY KEY REFERENCES conversation_turns(id) ON DELETE CASCADE
         );
+        CREATE TABLE IF NOT EXISTS conversation_shared_views (
+            turn_id INTEGER PRIMARY KEY REFERENCES conversation_turns(id) ON DELETE CASCADE
+        );
         CREATE TABLE IF NOT EXISTS companion_memory (
             account TEXT PRIMARY KEY,
             note TEXT NOT NULL
@@ -54,8 +68,11 @@ impl<'a> Conversation<'a> {
 
     pub fn recent(&self) -> rusqlite::Result<Vec<Turn>> {
         let mut stmt = self.db.prepare(
-            "SELECT id, prompt, reply, EXISTS(
-                SELECT 1 FROM conversation_images WHERE turn_id = conversation_turns.id
+            "SELECT id, prompt, reply, (
+                SELECT CASE WHEN json_valid(image) THEN json_extract(image, '$.kind') ELSE 'image' END
+                FROM conversation_images WHERE turn_id = conversation_turns.id
+            ), EXISTS(
+                SELECT 1 FROM conversation_shared_views WHERE turn_id = conversation_turns.id
             ) FROM conversation_turns
             WHERE account = ?1 ORDER BY id DESC LIMIT ?2",
         )?;
@@ -64,8 +81,11 @@ impl<'a> Conversation<'a> {
                 Ok(Turn {
                     id: row.get(0)?,
                     prompt: row.get(1)?,
+                    proactive: row.get::<_, String>(1)?.is_empty(),
                     reply: row.get(2)?,
-                    has_image: row.get(3)?,
+                    attachment_kind: row.get(3)?,
+                    shared_view: row.get(4)?,
+                    choice: None,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -81,7 +101,61 @@ impl<'a> Conversation<'a> {
         Ok(self.db.last_insert_rowid())
     }
 
-    pub fn start_with_image(&self, prompt: &str, image: &str) -> rusqlite::Result<i64> {
+    pub fn start_selected_action(&self, prompt: &str) -> rusqlite::Result<i64> {
+        let tx = self.db.unchecked_transaction()?;
+        tx.execute(
+            "INSERT INTO conversation_turns (account, prompt) VALUES (?1, ?2)",
+            params![self.account, prompt],
+        )?;
+        let id = tx.last_insert_rowid();
+        tx.execute(
+            "INSERT INTO conversation_browser_actions (turn_id) VALUES (?1)",
+            [id],
+        )?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    pub fn start_with_shared_view(&self, prompt: &str) -> rusqlite::Result<i64> {
+        let tx = self.db.unchecked_transaction()?;
+        tx.execute(
+            "INSERT INTO conversation_turns (account, prompt) VALUES (?1, ?2)",
+            params![self.account, prompt],
+        )?;
+        let id = tx.last_insert_rowid();
+        tx.execute(
+            "INSERT INTO conversation_shared_views (turn_id) VALUES (?1)",
+            [id],
+        )?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    pub fn used_shared_view(&self, id: i64) -> rusqlite::Result<bool> {
+        self.db.query_row(
+            "SELECT EXISTS (SELECT 1 FROM conversation_shared_views AS view
+            JOIN conversation_turns AS turn ON turn.id = view.turn_id
+            WHERE turn.account = ?1 AND turn.id = ?2)",
+            params![self.account, id],
+            |row| row.get(0),
+        )
+    }
+
+    pub fn add_proactive_reply(&self, reply: &str) -> rusqlite::Result<()> {
+        self.db.execute(
+            "INSERT INTO conversation_turns (account, prompt, reply) VALUES (?1, '', ?2)",
+            params![self.account, reply],
+        )?;
+        Ok(())
+    }
+
+    pub fn start_with_attachment(
+        &self,
+        prompt: &str,
+        attachment: &Attachment,
+    ) -> rusqlite::Result<i64> {
+        let image = serde_json::to_string(attachment)
+            .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
         let tx = self.db.unchecked_transaction()?;
         tx.execute(
             "INSERT INTO conversation_turns (account, prompt) VALUES (?1, ?2)",
@@ -96,21 +170,22 @@ impl<'a> Conversation<'a> {
         Ok(id)
     }
 
-    pub fn image(&self, id: i64) -> rusqlite::Result<Option<String>> {
+    pub fn attachment(&self, id: i64) -> rusqlite::Result<Option<Attachment>> {
         self.db
             .query_row(
                 "SELECT image FROM conversation_images AS images
             JOIN conversation_turns AS turns ON turns.id = images.turn_id
             WHERE turns.account = ?1 AND turns.id = ?2",
                 params![self.account, id],
-                |row| row.get(0),
+                |row| row.get::<_, String>(0),
             )
             .optional()
+            .map(|data| data.and_then(Attachment::from_stored))
     }
 
     pub fn is_latest_unanswered(&self, id: i64) -> rusqlite::Result<bool> {
         self.db.query_row("SELECT EXISTS (SELECT 1 FROM conversation_turns WHERE account = ?1
-            AND id = ?2 AND reply IS NULL AND id = (SELECT MAX(id) FROM conversation_turns WHERE account = ?1))", params![self.account, id], |row| row.get(0))
+            AND id = ?2 AND reply IS NULL AND id = (SELECT MAX(id) FROM conversation_turns WHERE account = ?1 AND prompt <> ''))", params![self.account, id], |row| row.get(0))
     }
 
     pub fn prompt(&self, id: i64) -> rusqlite::Result<String> {
@@ -144,6 +219,16 @@ impl<'a> Conversation<'a> {
         Ok(claimed == 1)
     }
 
+    pub fn action_was_claimed(&self, id: i64) -> rusqlite::Result<bool> {
+        self.db.query_row(
+            "SELECT EXISTS (SELECT 1 FROM conversation_browser_actions AS action
+            JOIN conversation_turns AS turn ON turn.id = action.turn_id
+            WHERE turn.account = ?1 AND turn.id = ?2)",
+            params![self.account, id],
+            |row| row.get(0),
+        )
+    }
+
     pub fn input(&self, id: i64) -> rusqlite::Result<Vec<Value>> {
         let mut stmt = self.db.prepare(
             "SELECT id, prompt, reply FROM conversation_turns
@@ -165,10 +250,16 @@ impl<'a> Conversation<'a> {
             let context = json!({ "saved_note": note });
             input.push(json!({ "role": "user", "content": format!("Here is the note I saved for Lynn to use as context: {context}") }));
         }
-        let image = self.image(id)?;
+        let attachment = self.attachment(id)?;
         for (turn_id, prompt, reply) in turns.into_iter().rev() {
-            let message = match image.as_deref().filter(|_| turn_id == id) {
-                Some(image) => crate::media::image_input(&prompt, image),
+            if prompt.is_empty() {
+                if let Some(reply) = reply {
+                    input.push(json!({ "role": "assistant", "content": reply }));
+                }
+                continue;
+            }
+            let message = match attachment.as_ref().filter(|_| turn_id == id) {
+                Some(attachment) => attachment.input(&prompt),
                 None => json!({ "role": "user", "content": prompt }),
             };
             input.push(message);
@@ -231,18 +322,88 @@ mod tests {
     use super::*;
 
     #[test]
+    fn shared_view_turn_is_identifiable_without_saving_or_resending_the_frame() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("chat.sqlite");
+        let chat = Conversation::open(&path, "first").unwrap();
+        let prompt = "What is this video?";
+        let turn = chat.start_with_shared_view(prompt).unwrap();
+        let mut outgoing = chat.input(turn).unwrap();
+        let current = [137, 80, 78, 71];
+        crate::media::add_shared_view(&mut outgoing, prompt, &current).unwrap();
+        assert_eq!(
+            outgoing[0]["content"][1]["image_url"],
+            crate::media::png_url(&current)
+        );
+        assert!(outgoing[0]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("current snapshot"));
+
+        let reopened = Conversation::open(&path, "first").unwrap();
+        assert!(reopened.used_shared_view(turn).unwrap());
+        assert!(reopened.recent().unwrap()[0].shared_view);
+        assert!(reopened.attachment(turn).unwrap().is_none());
+        assert_eq!(
+            reopened.input(turn).unwrap(),
+            vec![json!({"role":"user","content":prompt})]
+        );
+        assert!(!Conversation::open(&path, "second")
+            .unwrap()
+            .used_shared_view(turn)
+            .unwrap());
+    }
+
+    #[test]
+    fn proactive_remarks_are_assistant_context_and_do_not_block_retry() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("chat.sqlite");
+        let chat = Conversation::open(&path, "first").unwrap();
+        chat.add_proactive_reply("It’s quiet up here.").unwrap();
+        let turn = chat.start("How are you?").unwrap();
+        chat.add_proactive_reply("I found another perch.").unwrap();
+        let recent = chat.recent().unwrap();
+        assert!(recent[0].proactive && recent[0].prompt.is_empty());
+        assert_eq!(recent[0].reply.as_deref(), Some("It’s quiet up here."));
+        assert!(chat.is_latest_unanswered(turn).unwrap());
+        let context = chat.input(turn).unwrap();
+        assert_eq!(
+            context[0],
+            json!({"role":"assistant","content":"It’s quiet up here."})
+        );
+        assert_eq!(context[1]["role"], "user");
+        assert!(Conversation::open(&path, "second")
+            .unwrap()
+            .recent()
+            .unwrap()
+            .is_empty());
+        chat.clear().unwrap();
+        assert!(chat.recent().unwrap().is_empty());
+    }
+
+    #[test]
     fn attachments_survive_retry_but_stay_out_of_other_turns_and_accounts() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("conversation.sqlite3");
         let chat = Conversation::open(&file, "first").unwrap();
         let image = crate::media::png_url(b"\x89PNG\r\n\x1a\n");
-        let turn = chat.start_with_image("What's this?", &image).unwrap();
+        let turn = chat
+            .start_with_attachment(
+                "What's this?",
+                &Attachment::Image {
+                    data: image.clone(),
+                },
+            )
+            .unwrap();
         drop(chat);
         let other = Conversation::open(&file, "other").unwrap();
-        assert!(other.image(turn).unwrap().is_none());
+        assert!(other.attachment(turn).unwrap().is_none());
         let chat = Conversation::open(&file, "first").unwrap();
         assert!(chat.is_latest_unanswered(turn).unwrap());
-        assert!(chat.recent().unwrap()[0].has_image);
+        assert_eq!(
+            chat.recent().unwrap()[0].attachment_kind.as_deref(),
+            Some("image")
+        );
         assert_eq!(
             chat.input(turn).unwrap()[0]["content"][1]["image_url"],
             image
@@ -251,7 +412,7 @@ mod tests {
         let next = chat.start("Thanks").unwrap();
         assert_eq!(chat.input(next).unwrap()[0]["content"], "What's this?");
         chat.clear().unwrap();
-        assert!(chat.image(turn).unwrap().is_none());
+        assert!(chat.attachment(turn).unwrap().is_none());
     }
 
     #[test]

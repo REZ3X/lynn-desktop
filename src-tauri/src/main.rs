@@ -2,14 +2,21 @@
 
 mod ambient;
 mod browser_action;
+mod callback_page;
+mod chrome_research;
 mod companion_preferences;
 mod companion_ui;
 mod connection;
 mod conversation;
 mod credential_store;
+mod entertainment;
+mod entertainment_mcp;
 mod expression;
 mod geometry;
+mod harness;
 mod media;
+mod native_entertainment;
+mod response_stream;
 mod screen_capture;
 mod window_sharing;
 
@@ -24,9 +31,9 @@ use companion_preferences::CompanionPreferences;
 
 static GRABBED: AtomicBool = AtomicBool::new(false);
 static COMPANION_REQUESTED: AtomicBool = AtomicBool::new(false);
-static COMPANION_STARTED: AtomicBool = AtomicBool::new(false);
 
 struct VisibilityItem(MenuItem<tauri::Wry>);
+struct ControlsItem(MenuItem<tauri::Wry>);
 
 fn show_window(window: &WebviewWindow) -> tauri::Result<()> {
     window.show()?;
@@ -40,13 +47,33 @@ fn show_controls(app: AppHandle) -> Result<(), String> {
     let controls = app
         .get_webview_window("main")
         .ok_or("Lynn controls are unavailable.")?;
-    show_window(&controls).map_err(|err| err.to_string())
+    show_window(&controls).map_err(|err| err.to_string())?;
+    let _ = app.emit_to("main", "setup-opened", ());
+    Ok(())
+}
+
+fn show_tray_panel(app: AppHandle) -> Result<(), String> {
+    if connection::chat_enabled() {
+        show_chat(app, None)
+    } else {
+        show_controls(app)
+    }
+}
+
+pub(crate) fn update_tray_connection(app: &AppHandle, connected: bool) {
+    if let Some(item) = app.try_state::<ControlsItem>() {
+        let _ = item.0.set_text(if connected {
+            "Chat"
+        } else {
+            "Sign in to ChatGPT"
+        });
+    }
 }
 
 #[tauri::command]
 fn show_chat(app: AppHandle, options: Option<bool>) -> Result<(), String> {
-    if !COMPANION_STARTED.load(Ordering::Relaxed) {
-        return show_controls(app);
+    if !connection::chat_enabled() {
+        return Ok(());
     }
     let chat = app
         .get_webview_window("chat")
@@ -74,7 +101,7 @@ fn dismiss_chat(window: WebviewWindow) -> Result<(), String> {
 
 #[tauri::command]
 fn find_another_spot(window: WebviewWindow) -> Result<(), String> {
-    if window.label() != "chat" {
+    if window.label() != "chat" || !connection::chat_enabled() {
         return Ok(());
     }
     window.hide().map_err(|err| err.to_string())?;
@@ -103,7 +130,6 @@ fn show_companion(app: &AppHandle) -> Result<(), String> {
         .set_always_on_top(true)
         .map_err(|err| err.to_string())?;
     COMPANION_REQUESTED.store(true, Ordering::Relaxed);
-    COMPANION_STARTED.store(true, Ordering::Relaxed);
     if let Some(item) = app.try_state::<VisibilityItem>() {
         let _ = item.0.set_text("Hide Lynn");
     }
@@ -163,6 +189,7 @@ fn make_desktop_comment(
     variant: u8,
 ) {
     if window.label() != "companion"
+        || !connection::chat_enabled()
         || !window.is_visible().unwrap_or(false)
         || !preferences
             .lock()
@@ -174,17 +201,22 @@ fn make_desktop_comment(
         return;
     }
     if !window_sharing::offer_if_sharing(window.app_handle()) {
-        companion_ui::offer_reply(window.app_handle(), geometry::app_comment(ledge, variant));
+        let text = geometry::app_comment(ledge, variant);
+        let app = window.app_handle().clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            connection::offer_proactive_chat(&app, text, None)
+        });
     }
 }
 
 fn watch_pointer(overlay: WebviewWindow, chat: WebviewWindow, reply: WebviewWindow) {
     std::thread::spawn(move || {
         let mut previous = None;
-        let mut fullscreen = false;
+        let mut fullscreen_since = None;
         let mut next_fullscreen_check = Instant::now();
         let mut previous_foreground = 0;
         let mut previous_overflow = None;
+        let mut capture_overlay = false;
         let mut next_share_check = Instant::now();
         let mut delay = Duration::from_millis(32);
         loop {
@@ -198,18 +230,32 @@ fn watch_pointer(overlay: WebviewWindow, chat: WebviewWindow, reply: WebviewWind
             let mut refresh_layer = false;
             if requested && now >= next_fullscreen_check {
                 let desktop = geometry::desktop(false, None);
-                fullscreen = desktop.as_ref().is_some_and(|desktop| desktop.fullscreen);
+                if desktop.as_ref().is_some_and(|desktop| desktop.fullscreen) {
+                    fullscreen_since.get_or_insert(now);
+                } else {
+                    fullscreen_since = None;
+                }
                 let foreground = geometry::foreground_key();
                 let overflow = desktop.and_then(|desktop| desktop.overflow);
                 // Explorer's transient flyout owns this layer while its controls
                 // are open. Restore Lynn's normal order as soon as it closes.
                 refresh_layer = overflow.is_none()
                     && (previous_foreground != foreground || previous_overflow.is_some());
+                let capture_now = geometry::capture_overlay_active();
+                if capture_now && (!capture_overlay || previous_foreground != foreground) {
+                    companion_ui::yield_to_capture(&chat, foreground);
+                    companion_ui::yield_to_capture(&reply, foreground);
+                }
+                refresh_layer |= capture_overlay && !capture_now;
+                capture_overlay = capture_now;
                 previous_foreground = foreground;
                 previous_overflow = overflow;
                 next_fullscreen_check = now + Duration::from_millis(125);
             }
             let visible = overlay.is_visible().unwrap_or(false);
+            // Short-lived compositor overlays should not flash Lynn off.
+            let fullscreen = fullscreen_since
+                .is_some_and(|start| now.duration_since(start) >= Duration::from_millis(450));
             if !requested || fullscreen {
                 if visible {
                     let _ = overlay.hide();
@@ -226,7 +272,15 @@ fn watch_pointer(overlay: WebviewWindow, chat: WebviewWindow, reply: WebviewWind
             if refresh_layer || (!visible && previous_overflow.is_none()) {
                 companion_ui::raise(&overlay);
             }
-            companion_ui::watch_panels(&overlay, &chat, &reply, true, refresh_layer || !visible);
+            if !capture_overlay {
+                companion_ui::watch_panels(
+                    &overlay,
+                    &chat,
+                    &reply,
+                    connection::chat_enabled(),
+                    refresh_layer || !visible,
+                );
+            }
             if let (Ok(cursor), Ok(origin), Ok(size)) = (
                 overlay.cursor_position(),
                 overlay.inner_position(),
@@ -246,18 +300,42 @@ fn watch_pointer(overlay: WebviewWindow, chat: WebviewWindow, reply: WebviewWind
 }
 
 fn main() {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().is_some_and(|arg| arg == "--entertainment-mcp") {
+        let research = match args.next() {
+            None => Ok(None),
+            Some(flag) if flag == "--chrome-research-port" => args
+                .next()
+                .and_then(|port| port.to_str().and_then(|port| port.parse::<u16>().ok()))
+                .filter(|_| args.next().is_none())
+                .ok_or("Supply the local Chrome research port.".to_owned())
+                .and_then(chrome_research::ChromeResearch::new)
+                .map(Some),
+            _ => Err("Unrecognized Lynn entertainment MCP option.".into()),
+        };
+        let result = research.and_then(|research| {
+            entertainment_mcp::serve(research).map_err(|error| error.to_string())
+        });
+        if let Err(error) = result {
+            eprintln!("Lynn entertainment MCP ended: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let builder = tauri::Builder::default();
     #[cfg(windows)]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
-        let _ = show_chat(app.clone(), None);
+        let _ = show_tray_panel(app.clone());
     }));
 
     builder
+        .manage(entertainment::PendingChoice::default())
         .manage(Mutex::new(CompanionPreferences::default()))
         .manage(companion_ui::Reply::default())
         .manage(window_sharing::WindowSharing::default())
         .invoke_handler(tauri::generate_handler![
             show_chat,
+            connection::companion_chat_enabled,
             dismiss_chat,
             find_another_spot,
             companion_ui::reply_text,
@@ -293,7 +371,8 @@ fn main() {
             if let Ok(mut state) = app.state::<Mutex<CompanionPreferences>>().lock() {
                 *state = preferences;
             }
-            let controls = MenuItem::with_id(app, "controls", "Chat", true, None::<&str>)?;
+            let controls =
+                MenuItem::with_id(app, "controls", "Sign in to ChatGPT", true, None::<&str>)?;
             let pause = CheckMenuItem::with_id(
                 app,
                 "pause",
@@ -314,7 +393,7 @@ fn main() {
             let stop_sharing = MenuItem::with_id(
                 app,
                 "stop-sharing",
-                "Stop window sharing",
+                "Stop screen sharing",
                 false,
                 None::<&str>,
             )?;
@@ -324,6 +403,7 @@ fn main() {
                 &[&controls, &pause, &quiet, &stop_sharing, &visibility, &quit],
             )?;
             app.manage(VisibilityItem(visibility.clone()));
+            app.manage(ControlsItem(controls));
             app.manage(window_sharing::SharingMenu(stop_sharing));
             let overlay = app
                 .get_webview_window("companion")
@@ -351,7 +431,7 @@ fn main() {
                 .show_menu_on_left_click(false)
                 .on_menu_event(move |app, event| match event.id().as_ref() {
                     "controls" => {
-                        let _ = show_chat(app.clone(), None);
+                        let _ = show_tray_panel(app.clone());
                     }
                     "pause" | "quiet" => {
                         if let (Ok(paused), Ok(quiet)) = (pause.is_checked(), quiet.is_checked()) {
@@ -387,7 +467,7 @@ fn main() {
                             ..
                         }
                     ) {
-                        let _ = show_chat(tray.app_handle().clone(), None);
+                        let _ = show_tray_panel(tray.app_handle().clone());
                     }
                 });
             if let Some(icon) = app.default_window_icon() {
@@ -397,6 +477,7 @@ fn main() {
             let handle = app.handle();
             let should_show_companion =
                 cfg!(windows) && data.as_deref().is_some_and(connection::has_local_session);
+            connection::set_chat_enabled(handle, should_show_companion);
             if !should_show_companion || open_preview(handle.clone()).is_err() {
                 let _ = show_controls(handle.clone());
             }
