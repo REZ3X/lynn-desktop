@@ -1243,6 +1243,14 @@ pub async fn chat_reply(
             .map_err(conversation_error)?;
         let latest_follow_up = chat.latest_follow_up().map_err(conversation_error)?;
         let awaiting_video = latest_follow_up.is_some_and(|(_, kind)| kind == FollowUp::PickVideo);
+        let requested_browser_action = |prompt: &str| -> Result<Option<ChatVideo>, String> {
+            let previous = chat.last_youtube_video().map_err(conversation_error)?;
+            Ok(browser_action::chat_video(prompt, awaiting_video, previous.as_deref()).or_else(|| match browser_action::from_message(prompt) {
+                BrowserIntent::Open(action) => Some(ChatVideo::Open(action)),
+                _ => None,
+            }))
+        };
+        let mut browser_request = None;
         let (id, shared_frame, guide_sharing, sharing_command, selected) = match request {
             ChatRequest::Send {
                 prompt,
@@ -1260,6 +1268,9 @@ pub async fn chat_reply(
                     return Err("Send the attachment and shared view in separate messages.".into());
                 }
                 let sharing_command = if attachment.is_none() { crate::media::sharing_command(prompt) } else { None };
+                if attachment.is_none() && sharing_command.is_none() {
+                    browser_request = requested_browser_action(prompt)?;
+                }
                 let sharing_active = crate::window_sharing::active_for_account(window.app_handle(), &account);
                 let known_action = Request::from_chat(prompt).is_some();
                 let visual_request = crate::media::refers_to_shared_view(prompt);
@@ -1267,11 +1278,10 @@ pub async fn chat_reply(
                 let visual_followup = !has_other_context
                     && crate::media::refers_to_visual_followup(prompt)
                     && chat.last_question_used_shared_view().map_err(conversation_error)?;
-                let view_request = if sharing_command.is_some() {
-                    crate::media::SharedViewRequest::None
-                } else {
-                    crate::media::shared_view_request(prompt, include_shared_view || visual_followup, has_other_context, sharing_active)
-                };
+                let view_request = crate::media::shared_view_request(
+                    prompt, include_shared_view || visual_followup, has_other_context,
+                    sharing_active, sharing_command.is_some() || browser_request.is_some(),
+                );
                 let shared_frame = if view_request == crate::media::SharedViewRequest::Capture {
                     Some(crate::window_sharing::capture_for_chat(window.app_handle(), &account)?)
                 } else {
@@ -1319,6 +1329,9 @@ pub async fn chat_reply(
                 if chat.used_shared_view(id).map_err(conversation_error)? {
                     return Err("Send a new message to use a fresh view of the screen.".into());
                 }
+                if chat.attachment(id).map_err(conversation_error)?.is_none() {
+                    browser_request = requested_browser_action(&chat.prompt(id).map_err(conversation_error)?)?;
+                }
                 (id, None, false, None, None)
             }
             ChatRequest::Retry { .. } => {
@@ -1340,13 +1353,7 @@ pub async fn chat_reply(
         } else {
             None
         };
-        let browser_request = if !has_media && !guide_sharing && !already_attempted && sharing_command.is_none() && local_reply.is_none() {
-            let previous = chat.last_youtube_video().map_err(conversation_error)?;
-            browser_action::chat_video(&prompt, awaiting_video, previous.as_deref()).or_else(|| match browser_action::from_message(&prompt) {
-                BrowserIntent::Open(action) => Some(ChatVideo::Open(action)),
-                _ => None,
-            })
-        } else { None };
+        let browser_request = browser_request.filter(|_| !has_media && !guide_sharing && !already_attempted && sharing_command.is_none() && local_reply.is_none());
         let mut follow_up = None;
         let (reply, expression) = if let Some(command) = sharing_command {
             let active = crate::window_sharing::active_for_account(window.app_handle(), &account);

@@ -322,8 +322,10 @@ pub fn shared_view_request(
     explicitly_included: bool,
     has_attachment: bool,
     sharing: bool,
+    local_action: bool,
 ) -> SharedViewRequest {
-    if !explicitly_included && (has_attachment || !refers_to_shared_view(prompt)) {
+    if local_action || (!explicitly_included && (has_attachment || !refers_to_shared_view(prompt)))
+    {
         return SharedViewRequest::None;
     }
     if sharing {
@@ -428,26 +430,39 @@ mod tests {
     fn visual_questions_get_local_guidance_until_a_source_is_shared() {
         use SharedViewRequest::*;
         assert_eq!(
-            shared_view_request("What is this video?", false, false, false),
+            shared_view_request("What is this video?", false, false, false, false),
             Guide
         );
         assert_eq!(
-            shared_view_request("Can you read my window?", false, false, true),
+            shared_view_request("Can you read my window?", false, false, true, false),
             Capture
         );
         assert_eq!(
-            shared_view_request("What is this video?", false, true, false),
+            shared_view_request("What is this video?", false, true, false, false),
             None
         );
         assert_eq!(
-            shared_view_request("What is this video?", false, true, true),
+            shared_view_request("What is this video?", false, true, true, false),
             None
         );
-        assert_eq!(shared_view_request("What else?", true, false, false), Guide);
         assert_eq!(
-            shared_view_request("Open YouTube", false, false, false),
+            shared_view_request("What else?", true, false, false, false),
+            Guide
+        );
+        assert_eq!(
+            shared_view_request("Open YouTube", false, false, false, false),
             None
         );
+        let prompt = "Open YouTube and play a video titled What can you see";
+        assert!(refers_to_shared_view(prompt));
+        assert!(crate::browser_action::chat_video(prompt, false, Option::None).is_some());
+        for active in [false, true] {
+            assert_eq!(
+                shared_view_request(prompt, false, false, active, true),
+                None
+            );
+            assert_eq!(shared_view_request(prompt, true, false, active, true), None);
+        }
     }
 
     #[test]
