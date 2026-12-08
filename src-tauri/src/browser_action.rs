@@ -1,7 +1,6 @@
 use url::Url;
 
-pub const UNSUPPORTED: &str =
-    "I can open YouTube and Netflix home pages or video links from those services.";
+pub const UNSUPPORTED: &str = "I can open supported YouTube, Netflix, Spotify, and Twitch links.";
 
 pub enum BrowserIntent {
     None,
@@ -14,10 +13,12 @@ pub struct BrowserAction {
     service: Service,
 }
 
-#[derive(PartialEq)]
-enum Service {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Service {
     YouTube,
     Netflix,
+    Spotify,
+    Twitch,
 }
 
 impl Service {
@@ -25,6 +26,8 @@ impl Service {
         match self {
             Self::YouTube => "YouTube",
             Self::Netflix => "Netflix",
+            Self::Spotify => "Spotify",
+            Self::Twitch => "Twitch",
         }
     }
 }
@@ -37,6 +40,64 @@ impl BrowserAction {
             Err(_) => format!("I couldn’t open {name} in your browser."),
         }
     }
+}
+
+pub fn youtube_home() -> Option<BrowserAction> {
+    validated("https://www.youtube.com/")
+}
+
+pub fn netflix_home() -> Option<BrowserAction> {
+    validated("https://www.netflix.com/")
+}
+
+pub fn spotify_home() -> Option<BrowserAction> {
+    validated("https://open.spotify.com/")
+}
+
+pub fn twitch_home() -> Option<BrowserAction> {
+    validated("https://www.twitch.tv/")
+}
+
+pub fn entertainment_search(service: Service, query: &str) -> Option<BrowserAction> {
+    let query = query.trim();
+    if query.is_empty() || query.chars().count() > 140 || query.chars().any(char::is_control) {
+        return None;
+    }
+    let mut destination = Url::parse(match service {
+        Service::YouTube => "https://www.youtube.com/results",
+        Service::Netflix => "https://www.netflix.com/search",
+        Service::Spotify => "https://open.spotify.com/search",
+        Service::Twitch => "https://www.twitch.tv/search",
+    })
+    .ok()?;
+    if service == Service::Spotify {
+        destination.path_segments_mut().ok()?.push(query);
+    } else {
+        destination.query_pairs_mut().append_pair(
+            if service == Service::YouTube {
+                "search_query"
+            } else if service == Service::Twitch {
+                "term"
+            } else {
+                "q"
+            },
+            query,
+        );
+    }
+    Some(BrowserAction {
+        destination,
+        service,
+    })
+}
+
+pub fn surprise_video() -> Option<BrowserAction> {
+    const PICKS: [&str; 3] = ["aqz-KE-bpKQ", "YE7VzlLtp-4", "R6MlUcmOul8"];
+    let mut seed = [0_u8; 1];
+    getrandom::fill(&mut seed).ok()?;
+    validated(&format!(
+        "https://www.youtube.com/watch?v={}",
+        PICKS[usize::from(seed[0]) % PICKS.len()]
+    ))
 }
 
 pub fn from_message(message: &str) -> BrowserIntent {
@@ -53,6 +114,8 @@ pub fn from_message(message: &str) -> BrowserIntent {
     let link_prefix = [
         ("this youtube link:", Some(Service::YouTube)),
         ("this netflix link:", Some(Service::Netflix)),
+        ("this spotify link:", Some(Service::Spotify)),
+        ("this twitch link:", Some(Service::Twitch)),
         ("this link:", None),
     ]
     .into_iter()
@@ -67,6 +130,8 @@ pub fn from_message(message: &str) -> BrowserIntent {
     {
         "youtube" => Some("https://www.youtube.com/"),
         "netflix" => Some("https://www.netflix.com/"),
+        "spotify" => Some("https://open.spotify.com/"),
+        "twitch" => Some("https://www.twitch.tv/"),
         _ => None,
     } {
         target = site;
@@ -145,6 +210,25 @@ fn validated(raw: &str) -> Option<BrowserAction> {
             if locale.len() <= 8 && media_id(locale) && numeric(id) =>
         {
             Service::Netflix
+        }
+        ("open.spotify.com", [""]) if destination.query().is_none() => Service::Spotify,
+        (
+            "open.spotify.com",
+            ["track" | "album" | "artist" | "playlist" | "show" | "episode", id],
+        ) if id.len() == 22 && id.bytes().all(|byte| byte.is_ascii_alphanumeric()) => {
+            Service::Spotify
+        }
+        ("twitch.tv" | "www.twitch.tv", [""]) if destination.query().is_none() => Service::Twitch,
+        ("twitch.tv" | "www.twitch.tv", ["videos", id]) if numeric(id) => Service::Twitch,
+        ("twitch.tv" | "www.twitch.tv", [channel])
+            if media_id(channel)
+                && channel.len() <= 25
+                && !matches!(
+                    *channel,
+                    "login" | "signup" | "settings" | "downloads" | "payments" | "inventory"
+                ) =>
+        {
+            Service::Twitch
         }
         _ => return None,
     };

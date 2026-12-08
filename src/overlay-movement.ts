@@ -24,13 +24,15 @@ type Grab = {
   canceled: boolean;
 };
 
-export function useOverlayMovement() {
+export function useOverlayMovement(chatEnabled: boolean) {
   const [motion, setMotion] = useState(idlePose);
   const [grabbing, setGrabbing] = useState(false);
   const [visible, setVisible] = useState(false);
   const [glance, setGlance] = useState<Gesture | null>(null);
   const grab = useRef<Grab | null>(null);
   const suppressClick = useRef(false);
+  const commentsEnabled = useRef(chatEnabled);
+  useEffect(() => { commentsEnabled.current = chatEnabled; }, [chatEnabled]);
 
   useEffect(() => {
     const overlay = getCurrentWindow();
@@ -266,7 +268,8 @@ export function useOverlayMovement() {
         }
 
         if (!running || !next) return;
-        if (now >= nextCommentAt && !currentGrab && !preferences.quiet && !geometry?.chatOpen && !geometry?.overflow
+        if (!commentsEnabled.current && now >= nextCommentAt) nextCommentAt = now + commentDelay();
+        else if (commentsEnabled.current && now >= nextCommentAt && !currentGrab && !preferences.quiet && !geometry?.chatOpen && !geometry?.overflow
           && (next.pose === 'idle' || next.pose === 'perch')) {
           nextCommentAt = now + commentDelay();
           commentVariant = 1 - commentVariant;

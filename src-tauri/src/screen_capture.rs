@@ -1,7 +1,15 @@
 use serde::Serialize;
 
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CaptureKind {
+    Display,
+    Window,
+}
+
 #[derive(Clone, Serialize)]
-pub struct WindowChoice {
+pub struct CaptureSource {
+    pub kind: CaptureKind,
     pub id: String,
     pub title: String,
     #[serde(skip)]
@@ -10,29 +18,39 @@ pub struct WindowChoice {
     pub pid: u32,
     #[serde(skip)]
     pub thread: u32,
+    #[serde(skip)]
+    pub device: String,
 }
 
 #[cfg(windows)]
 mod windows {
-    use super::WindowChoice;
+    use super::{CaptureKind, CaptureSource};
+    use crate::geometry::Rect;
     use std::{sync::mpsc, time::Duration};
     use windows_capture::{
         capture::{Context, GraphicsCaptureApiHandler},
         frame::Frame,
         graphics_capture_api::{GraphicsCaptureApi, InternalCaptureControl},
+        monitor::Monitor,
         settings::{
             ColorFormat, CursorCaptureSettings, DirtyRegionSettings, DrawBorderSettings,
-            MinimumUpdateIntervalSettings, SecondaryWindowSettings, Settings,
+            GraphicsCaptureItemType, MinimumUpdateIntervalSettings, SecondaryWindowSettings,
+            Settings,
         },
         window::Window,
     };
+    use windows_sys::Win32::Foundation::RECT;
     use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+    use windows_sys::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONULL,
+    };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetForegroundWindow, GetShellWindow, GetWindowDisplayAffinity, GetWindowThreadProcessId,
-        IsIconic, IsWindow, WDA_NONE,
+        GetForegroundWindow, GetShellWindow, GetWindowDisplayAffinity, GetWindowRect,
+        GetWindowThreadProcessId, IsIconic, IsWindow, WDA_NONE,
     };
 
-    const FRAME_EDGE: usize = 768;
+    const REMARK_FRAME_EDGE: usize = 768;
+    const CHAT_FRAME_EDGE: usize = 1440;
     const CAPTURE_TIMEOUT: Duration = Duration::from_secs(3);
 
     fn identifiers(window: Window) -> (u32, u32) {
@@ -61,49 +79,183 @@ mod windows {
         }
     }
 
-    pub fn choices() -> Result<Vec<WindowChoice>, String> {
-        let windows = Window::enumerate().map_err(|_| "Could not list open windows.")?;
-        Ok(windows
-            .into_iter()
-            .filter_map(|window| {
-                let (pid, thread) = identifiers(window);
-                if pid == 0 || pid == std::process::id() || thread == 0 || !eligible(window) {
-                    return None;
-                }
-                let handle = window.as_raw_hwnd() as usize;
-                let title: String = window.title().ok()?.trim().chars().take(120).collect();
-                if title.is_empty() {
-                    return None;
-                }
-                Some(WindowChoice {
-                    id: format!("{handle:x}-{pid}-{thread}"),
+    pub fn choices() -> Result<Vec<CaptureSource>, String> {
+        let mut sources = Vec::new();
+        if let Ok(monitors) = Monitor::enumerate() {
+            for (index, monitor) in monitors.into_iter().enumerate() {
+                let Ok(device) = monitor.device_name() else {
+                    continue;
+                };
+                let handle = monitor.as_raw_hmonitor() as usize;
+                let size = monitor.width().ok().zip(monitor.height().ok());
+                let title = size.map_or_else(
+                    || format!("Display {}", index + 1),
+                    |(width, height)| format!("Display {} ({} × {})", index + 1, width, height),
+                );
+                sources.push(CaptureSource {
+                    kind: CaptureKind::Display,
+                    id: format!("display:{handle:x}:{device}"),
                     title,
                     handle,
-                    pid,
-                    thread,
+                    device,
+                    pid: 0,
+                    thread: 0,
+                });
+            }
+        }
+        let windows = Window::enumerate().map_err(|_| "Could not list open windows.")?;
+        sources.extend(
+            windows
+                .into_iter()
+                .filter_map(|window| {
+                    let (pid, thread) = identifiers(window);
+                    if pid == 0 || pid == std::process::id() || thread == 0 || !eligible(window) {
+                        return None;
+                    }
+                    let handle = window.as_raw_hwnd() as usize;
+                    let title: String = window.title().ok()?.trim().chars().take(120).collect();
+                    if title.is_empty() {
+                        return None;
+                    }
+                    Some(CaptureSource {
+                        kind: CaptureKind::Window,
+                        id: format!("window:{handle:x}-{pid}-{thread}"),
+                        title,
+                        handle,
+                        device: String::new(),
+                        pid,
+                        thread,
+                    })
                 })
-            })
-            .take(50)
-            .collect())
+                .take(50),
+        );
+        Ok(sources)
     }
 
-    pub fn exists(target: &WindowChoice) -> bool {
+    pub fn exists(target: &CaptureSource) -> bool {
+        if target.kind == CaptureKind::Display {
+            let monitor = Monitor::from_raw_hmonitor(target.handle as _);
+            return monitor
+                .device_name()
+                .is_ok_and(|name| name == target.device);
+        }
         let window = Window::from_raw_hwnd(target.handle as _);
         (unsafe { IsWindow(window.as_raw_hwnd()) != 0 })
             && identifiers(window) == (target.pid, target.thread)
     }
 
-    pub fn foreground(target: &WindowChoice) -> bool {
+    pub fn ready(target: &CaptureSource, manual: bool) -> bool {
+        if crate::geometry::capture_overlay_active() || !exists(target) {
+            return false;
+        }
+        let foreground = unsafe { GetForegroundWindow() };
+        if target.kind == CaptureKind::Display {
+            return manual
+                || unsafe {
+                    MonitorFromWindow(foreground, MONITOR_DEFAULTTONULL) as usize == target.handle
+                };
+        }
         let window = Window::from_raw_hwnd(target.handle as _);
-        (unsafe { GetForegroundWindow() == window.as_raw_hwnd() })
-            && exists(target)
-            && eligible(window)
+        (manual || foreground == window.as_raw_hwnd()) && eligible(window)
     }
 
-    pub fn snapshot(target: &WindowChoice) -> Result<Vec<u8>, String> {
-        if !foreground(target) {
-            return Err("Bring the shared window to the front.".into());
+    pub fn snapshot(
+        target: &CaptureSource,
+        manual: bool,
+        panels: [usize; 2],
+    ) -> Result<Vec<u8>, String> {
+        if !ready(target, manual) {
+            return Err("The shared view isn’t available right now.".into());
         }
+        let max_edge = if manual {
+            CHAT_FRAME_EDGE
+        } else {
+            REMARK_FRAME_EDGE
+        };
+        let result = match target.kind {
+            CaptureKind::Window => {
+                capture(Window::from_raw_hwnd(target.handle as _), max_edge, None)
+            }
+            CaptureKind::Display => {
+                let redaction = DisplayRedaction::new(target.handle, panels)?;
+                capture(
+                    Monitor::from_raw_hmonitor(target.handle as _),
+                    max_edge,
+                    Some(redaction),
+                )
+            }
+        }?;
+        if !ready(target, manual) {
+            return Err("The shared view changed during capture.".into());
+        }
+        Ok(result)
+    }
+
+    struct DisplayRedaction {
+        bounds: Rect,
+        panels: [usize; 2],
+        before: [Rect; 2],
+    }
+
+    impl DisplayRedaction {
+        fn new(monitor: usize, panels: [usize; 2]) -> Result<Self, String> {
+            let mut info = MONITORINFO {
+                cbSize: size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if unsafe { GetMonitorInfoW(monitor as _, &mut info) } == 0 {
+                return Err("The selected display changed.".into());
+            }
+            Ok(Self {
+                bounds: to_rect(info.rcMonitor),
+                panels,
+                before: panel_rects(panels)?,
+            })
+        }
+
+        fn masks(&self, width: usize, height: usize) -> Result<Vec<Rect>, String> {
+            if self.bounds.width() as usize != width || self.bounds.height() as usize != height {
+                return Err("The selected display changed size. Try sharing it again.".into());
+            }
+            Ok(self
+                .before
+                .into_iter()
+                .zip(panel_rects(self.panels)?)
+                .map(|(before, after)| Rect {
+                    left: before.left.min(after.left) - self.bounds.left,
+                    top: before.top.min(after.top) - self.bounds.top,
+                    right: before.right.max(after.right) - self.bounds.left,
+                    bottom: before.bottom.max(after.bottom) - self.bounds.top,
+                })
+                .collect())
+        }
+    }
+
+    fn to_rect(rect: RECT) -> Rect {
+        Rect {
+            left: rect.left,
+            top: rect.top,
+            right: rect.right,
+            bottom: rect.bottom,
+        }
+    }
+
+    fn panel_rects(panels: [usize; 2]) -> Result<[Rect; 2], String> {
+        let read = |panel: usize| -> Result<Rect, String> {
+            let mut rect = RECT::default();
+            if panel == 0 || unsafe { GetWindowRect(panel as _, &mut rect) } == 0 {
+                return Err("Lynn couldn’t mask the chat panels in this display capture.".into());
+            }
+            Ok(to_rect(rect))
+        };
+        Ok([read(panels[0])?, read(panels[1])?])
+    }
+
+    fn capture<T: TryInto<GraphicsCaptureItemType> + Send + 'static>(
+        target: T,
+        max_edge: usize,
+        redaction: Option<DisplayRedaction>,
+    ) -> Result<Vec<u8>, String> {
         let (send, receive) = mpsc::sync_channel(1);
         let cursor = if GraphicsCaptureApi::is_cursor_settings_supported().unwrap_or(false) {
             CursorCaptureSettings::WithoutCursor
@@ -116,37 +268,43 @@ mod windows {
             SecondaryWindowSettings::Default
         };
         let settings = Settings::new(
-            Window::from_raw_hwnd(target.handle as _),
+            target,
             cursor,
             DrawBorderSettings::Default,
             secondary,
             MinimumUpdateIntervalSettings::Default,
             DirtyRegionSettings::Default,
             ColorFormat::Rgba8,
-            send,
+            (send, max_edge, redaction),
         );
         let capture = OneFrame::start_free_threaded(settings)
-            .map_err(|_| "Windows could not capture the selected window.")?;
+            .map_err(|_| "Windows could not capture the selected view.")?;
         let result = receive.recv_timeout(CAPTURE_TIMEOUT);
         if capture.is_finished() {
             let _ = capture.wait();
         } else {
             let _ = capture.stop();
         }
-        if !foreground(target) {
-            return Err("The selected window changed during capture.".into());
-        }
-        result.map_err(|_| "Windows did not return a frame for this window.")?
+        result.map_err(|_| "Windows did not return a frame for this view.")?
     }
 
-    struct OneFrame(Option<mpsc::SyncSender<Result<Vec<u8>, String>>>);
+    type FrameSender = mpsc::SyncSender<Result<Vec<u8>, String>>;
+    struct OneFrame {
+        send: Option<FrameSender>,
+        max_edge: usize,
+        redaction: Option<DisplayRedaction>,
+    }
 
     impl GraphicsCaptureApiHandler for OneFrame {
-        type Flags = mpsc::SyncSender<Result<Vec<u8>, String>>;
+        type Flags = (FrameSender, usize, Option<DisplayRedaction>);
         type Error = std::convert::Infallible;
 
         fn new(context: Context<Self::Flags>) -> Result<Self, Self::Error> {
-            Ok(Self(Some(context.flags)))
+            Ok(Self {
+                send: Some(context.flags.0),
+                max_edge: context.flags.1,
+                redaction: context.flags.2,
+            })
         }
 
         fn on_frame_arrived(
@@ -154,22 +312,26 @@ mod windows {
             frame: &mut Frame,
             control: InternalCaptureControl,
         ) -> Result<(), Self::Error> {
-            if let Some(send) = self.0.take() {
-                let _ = send.try_send(encode(frame));
+            if let Some(send) = self.send.take() {
+                let _ = send.try_send(encode(frame, self.max_edge, self.redaction.as_ref()));
             }
             control.stop();
             Ok(())
         }
 
         fn on_closed(&mut self) -> Result<(), Self::Error> {
-            if let Some(send) = self.0.take() {
-                let _ = send.try_send(Err("The selected window closed.".into()));
+            if let Some(send) = self.send.take() {
+                let _ = send.try_send(Err("The selected window or display closed.".into()));
             }
             Ok(())
         }
     }
 
-    fn encode(frame: &mut Frame) -> Result<Vec<u8>, String> {
+    fn encode(
+        frame: &mut Frame,
+        max_edge: usize,
+        redaction: Option<&DisplayRedaction>,
+    ) -> Result<Vec<u8>, String> {
         let mut buffer = frame
             .buffer()
             .map_err(|_| "The captured frame could not be read.")?;
@@ -181,12 +343,16 @@ mod windows {
             || pitch < width.saturating_mul(4)
             || pixels.len() < pitch.saturating_mul(height)
         {
-            return Err("The selected window returned an empty frame.".into());
+            return Err("The selected view returned an empty frame.".into());
         }
-        let edge = width.max(height).max(FRAME_EDGE);
+        let masks = redaction
+            .map(|display| display.masks(width, height))
+            .transpose()?
+            .unwrap_or_default();
+        let edge = width.max(height).max(max_edge);
         let (small_w, small_h) = (
-            (width * FRAME_EDGE / edge).max(1),
-            (height * FRAME_EDGE / edge).max(1),
+            (width * max_edge / edge).max(1),
+            (height * max_edge / edge).max(1),
         );
         let mut rgb = Vec::with_capacity(small_w * small_h * 3);
         let mut varied = false;
@@ -197,9 +363,15 @@ mod windows {
         };
         for y in 0..small_h {
             for x in 0..small_w {
-                let i = (y * height / small_h) * pitch + (x * width / small_w) * 4;
+                let source_x = x * width / small_w;
+                let source_y = y * height / small_h;
+                let i = source_y * pitch + source_x * 4;
                 let pixel = &pixels[i..i + 4];
-                let color = if pixel[3] == 0 {
+                let masked = masks.iter().any(|rect| {
+                    let (x, y) = (source_x as i32, source_y as i32);
+                    x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom
+                });
+                let color = if masked || pixel[3] == 0 {
                     &[0, 0, 0][..]
                 } else {
                     &pixel[..3]
@@ -226,20 +398,20 @@ mod windows {
 }
 
 #[cfg(windows)]
-pub use windows::{choices, exists, foreground, snapshot};
+pub use windows::{choices, exists, ready, snapshot};
 #[cfg(not(windows))]
-pub fn choices() -> Result<Vec<WindowChoice>, String> {
+pub fn choices() -> Result<Vec<CaptureSource>, String> {
     Ok(Vec::new())
 }
 #[cfg(not(windows))]
-pub fn exists(_: &WindowChoice) -> bool {
+pub fn exists(_: &CaptureSource) -> bool {
     false
 }
 #[cfg(not(windows))]
-pub fn foreground(_: &WindowChoice) -> bool {
+pub fn ready(_: &CaptureSource, _: bool) -> bool {
     false
 }
 #[cfg(not(windows))]
-pub fn snapshot(_: &WindowChoice) -> Result<Vec<u8>, String> {
+pub fn snapshot(_: &CaptureSource, _: bool, _: [usize; 2]) -> Result<Vec<u8>, String> {
     Err("Window sharing requires Windows.".into())
 }

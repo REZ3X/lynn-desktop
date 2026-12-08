@@ -6,28 +6,40 @@ use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 pub struct Reply(Mutex<Option<(String, Instant)>>);
 
 pub fn set_reply(app: &AppHandle, text: String) {
+    if !text.is_empty() && !crate::connection::chat_enabled() {
+        return;
+    }
     if let Ok(mut reply) = app.state::<Reply>().0.lock() {
         *reply = (!text.is_empty()).then(|| (text.clone(), Instant::now()));
     }
     let _ = app.emit_to("reply", "chat-bubble", text);
 }
 
-pub fn offer_reply(app: &AppHandle, text: &str) {
+pub fn offer_reply(app: &AppHandle, text: &str) -> bool {
+    if !crate::connection::chat_enabled() {
+        return false;
+    }
     let reply = app.state::<Reply>();
-    let Ok(mut slot) = reply.0.lock() else { return };
+    let Ok(mut slot) = reply.0.lock() else {
+        return false;
+    };
     if slot
         .as_ref()
         .is_some_and(|(_, when)| when.elapsed() < Duration::from_secs(16))
     {
-        return;
+        return false;
     }
     *slot = Some((text.to_owned(), Instant::now()));
     drop(slot);
     let _ = app.emit_to("reply", "chat-bubble", text);
+    true
 }
 
 #[tauri::command]
 pub fn reply_text(window: WebviewWindow) -> String {
+    if !crate::connection::chat_enabled() {
+        return String::new();
+    }
     window
         .state::<Reply>()
         .0
@@ -89,13 +101,22 @@ pub fn anchor(panel: &WebviewWindow, overlay: &WebviewWindow) -> bool {
     } else {
         (pixels(160.0), pixels(180.0))
     };
+    // The avatar scene has a transparent gutter above the ears.
+    let visual_anchor = if reply {
+        Rect {
+            top: avatar.top + pixels(14.0),
+            ..avatar
+        }
+    } else {
+        avatar
+    };
     let Some(frame) = panel_frame(
-        avatar,
+        visual_anchor,
         geometry.companion_area,
         geometry.overflow,
         preferred,
         minimum,
-        pixels(8.0),
+        pixels(if reply { 4.0 } else { 8.0 }),
         reply,
     ) else {
         return false;
@@ -153,6 +174,30 @@ pub fn raise(window: &WebviewWindow) {
 
 #[cfg(not(windows))]
 pub fn raise(_: &WebviewWindow) {}
+
+#[cfg(windows)]
+pub fn yield_to_capture(window: &WebviewWindow, capture: usize) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
+    };
+    if let Ok(handle) = window.hwnd() {
+        // Keep the panel visible and directly below the selection overlay.
+        unsafe {
+            SetWindowPos(
+                handle.0.cast(),
+                capture as _,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER,
+            );
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn yield_to_capture(_: &WebviewWindow, _: usize) {}
 
 pub fn watch_panels(
     overlay: &WebviewWindow,
