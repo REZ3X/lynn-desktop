@@ -6,11 +6,16 @@ use zeroize::Zeroizing;
 
 pub struct CredentialStore {
     dir: PathBuf,
+    name: &'static str,
     _lock: File,
 }
 
 impl CredentialStore {
     pub fn open(dir: &Path) -> Result<Self, String> {
+        Self::open_named(dir, "chatgpt-session")
+    }
+
+    pub fn open_named(dir: &Path, name: &'static str) -> Result<Self, String> {
         let unavailable = "Lynn’s local connection storage is unavailable.";
         fs::create_dir_all(dir).map_err(|_| unavailable)?;
         let lock = OpenOptions::new()
@@ -18,47 +23,128 @@ impl CredentialStore {
             .truncate(false)
             .read(true)
             .write(true)
-            .open(dir.join("chatgpt-session.lock"))
+            .open(dir.join(format!("{name}.lock")))
             .map_err(|_| unavailable)?;
         lock.try_lock()
-            .map_err(|_| "Another Lynn window is using the ChatGPT connection.")?;
+            .map_err(|_| "Another Lynn window is using this connection.")?;
         Ok(Self {
             dir: dir.to_owned(),
+            name,
             _lock: lock,
         })
     }
 
     pub fn load<T: DeserializeOwned>(&self) -> Result<Option<T>, String> {
-        let sealed = match fs::read(self.dir.join("chatgpt-session.dpapi")) {
+        let Some(bytes) = self.read()? else {
+            return Ok(None);
+        };
+        serde_json::from_slice(&bytes)
+            .map(Some)
+            .map_err(|_| "Lynn’s saved connection could not be read.".into())
+    }
+
+    #[cfg(windows)]
+    fn read(&self) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
+        let sealed = match fs::read(self.dir.join(format!("{}.dpapi", self.name))) {
             Ok(bytes) => bytes,
             Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(_) => return Err("Could not read Lynn’s saved connection.".into()),
         };
-        let unsealed =
-            transform(&sealed, false).map_err(|_| "Could not unlock Lynn’s saved connection.")?;
-        serde_json::from_slice(&unsealed)
+        transform(&sealed, false)
             .map(Some)
-            .map_err(|_| "Lynn’s saved connection could not be read.".into())
+            .map_err(|_| "Could not unlock Lynn’s saved connection.".into())
     }
 
     pub fn save(&self, value: &impl Serialize) -> Result<(), String> {
         let error = "Could not save Lynn’s protected connection.";
         let bytes = Zeroizing::new(serde_json::to_vec(value).map_err(|_| error)?);
-        let sealed = transform(&bytes, true).map_err(|_| error)?;
+        self.write(&bytes)
+    }
+
+    #[cfg(windows)]
+    fn write(&self, bytes: &[u8]) -> Result<(), String> {
+        let error = "Could not save Lynn’s protected connection.";
+        let sealed = transform(bytes, true).map_err(|_| error)?;
         let mut temp = tempfile::NamedTempFile::new_in(&self.dir).map_err(|_| error)?;
         temp.write_all(&sealed)
             .and_then(|_| temp.as_file().sync_all())
             .map_err(|_| error)?;
-        temp.persist(self.dir.join("chatgpt-session.dpapi"))
+        temp.persist(self.dir.join(format!("{}.dpapi", self.name)))
             .map_err(|_| error)?;
         Ok(())
     }
 
+    #[cfg(windows)]
     pub fn remove(&self) -> Result<(), String> {
-        match fs::remove_file(self.dir.join("chatgpt-session.dpapi")) {
+        match fs::remove_file(self.dir.join(format!("{}.dpapi", self.name))) {
             Ok(()) => Ok(()),
             Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
             Err(_) => Err("Could not remove Lynn’s saved connection.".into()),
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl CredentialStore {
+    fn secret_tool(&self, operation: &str) -> std::process::Command {
+        let mut command = std::process::Command::new("/usr/bin/secret-tool");
+        command.arg(operation);
+        if operation == "store" {
+            command.arg("--label=Lynn desktop connection");
+        }
+        command
+            .args([
+                "application",
+                "app.lynn.desktop",
+                "credential",
+                self.name,
+                "profile",
+            ])
+            .arg(&self.dir);
+        command
+    }
+
+    fn read(&self) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
+        let output = match self.secret_tool("lookup").output() {
+            Ok(output) => output,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err("Could not open your Linux desktop keyring.".into()),
+        };
+        let plaintext = Zeroizing::new(output.stdout);
+        if output.status.success() {
+            Ok(Some(plaintext))
+        } else if output.status.code() == Some(1) && output.stderr.is_empty() {
+            Ok(None)
+        } else {
+            Err("Unlock your Linux desktop keyring to use Lynn’s saved connection.".into())
+        }
+    }
+
+    fn write(&self, bytes: &[u8]) -> Result<(), String> {
+        use std::process::Stdio;
+        let error = "Could not save the connection. Install libsecret-tools and unlock your Linux desktop keyring.";
+        let mut child = self
+            .secret_tool("store")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|_| error)?;
+        let write = child.stdin.take().ok_or(error)?.write_all(bytes);
+        let status = child.wait().map_err(|_| error)?;
+        write.map_err(|_| error)?;
+        status.success().then_some(()).ok_or_else(|| error.into())
+    }
+
+    pub fn remove(&self) -> Result<(), String> {
+        match self.secret_tool("clear").output() {
+            Ok(output)
+                if output.status.success()
+                    || (output.status.code() == Some(1) && output.stderr.is_empty()) =>
+            {
+                Ok(())
+            }
+            _ => Err("Could not remove the connection from your Linux desktop keyring.".into()),
         }
     }
 }
@@ -121,9 +207,17 @@ fn transform(bytes: &[u8], seal: bool) -> io::Result<Zeroizing<Vec<u8>>> {
     }
 }
 
-#[cfg(not(windows))]
-fn transform(_: &[u8], _: bool) -> io::Result<Zeroizing<Vec<u8>>> {
-    Err(io::ErrorKind::Unsupported.into())
+#[cfg(not(any(windows, target_os = "linux")))]
+impl CredentialStore {
+    fn read(&self) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
+        Ok(None)
+    }
+    fn write(&self, _: &[u8]) -> Result<(), String> {
+        Err("Lynn’s credential store is unavailable on this platform.".into())
+    }
+    pub fn remove(&self) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 #[cfg(all(test, windows))]

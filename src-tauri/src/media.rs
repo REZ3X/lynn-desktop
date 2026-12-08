@@ -170,6 +170,10 @@ pub fn refers_to_shared_view(prompt: &str) -> bool {
         &["this", "clip"],
         &["this", "scene"],
         &["this", "window"],
+        &["this", "tab"],
+        &["this", "page"],
+        &["my", "browser"],
+        &["in", "the", "browser"],
         &["my", "screen"],
         &["my", "display"],
         &["my", "window"],
@@ -179,9 +183,38 @@ pub fn refers_to_shared_view(prompt: &str) -> bool {
         &["shared", "display"],
         &["am", "i", "watching"],
         &["can", "you", "see"],
+        &["what", "do", "you", "see"],
     ]
     .iter()
     .any(|phrase| contains(phrase))
+}
+
+pub fn refers_to_visual_followup(prompt: &str) -> bool {
+    let prompt = prompt.trim().to_lowercase().replace('’', "'");
+    let prompt = prompt.trim_end_matches(['?', '.', '!']);
+    [
+        "what about now",
+        "how about now",
+        "what do you see now",
+        "can you see it now",
+        "what is this now",
+        "what's this now",
+        "what changed",
+        "what about this",
+        "how about this",
+        "what is this",
+        "what's this",
+        "what is that",
+        "what's that",
+    ]
+    .contains(&prompt)
+        || [
+            "what does it say",
+            "what is it showing",
+            "who is that",
+            "what happens next",
+        ]
+        .contains(&prompt)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -207,12 +240,17 @@ pub fn shared_view_request(
     }
 }
 
-pub fn add_shared_view(input: &mut [Value], prompt: &str, png: &[u8]) -> Result<(), String> {
+pub fn add_shared_view(
+    input: &mut [Value],
+    prompt: &str,
+    png: &[u8],
+    source: &str,
+) -> Result<(), String> {
     let message = input
         .last_mut()
         .filter(|message| message["role"] == "user" && message["content"] == prompt)
         .ok_or("Lynn couldn’t add the shared view to this message.")?;
-    let context = format!("{prompt}\n\nThe attached image is a current snapshot from the display or window I chose to share. Use it to answer the question. I have not uploaded a video or its audio.");
+    let context = format!("{prompt}\n\nThe attached still image is from my {source}. Use this fresh image for the current question and the chat for follow-up context. Lynn and her controls can be masked in a display capture. If I ask about something outside the selected source, explain which source I would need to share. The snapshot has no audio.");
     *message = image_input(&context, &png_url(png));
     Ok(())
 }
@@ -237,6 +275,11 @@ mod tests {
         assert!(refers_to_shared_view("so what is this video?"));
         assert!(refers_to_shared_view("What’s on my screen?"));
         assert!(refers_to_shared_view("What am I watching?"));
+        assert!(refers_to_shared_view(
+            "Can you read this browser tab? What do you see?"
+        ));
+        assert!(refers_to_visual_followup("What about now?"));
+        assert!(!refers_to_visual_followup("What do you think of me?"));
         assert!(!refers_to_shared_view("Open this video"));
         assert!(!refers_to_shared_view("What video should I watch?"));
     }

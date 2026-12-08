@@ -147,7 +147,64 @@ pub fn anchor(panel: &WebviewWindow, overlay: &WebviewWindow) -> bool {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+pub fn anchor(panel: &WebviewWindow, overlay: &WebviewWindow) -> bool {
+    use crate::geometry::{linux_desktop, panel_frame, Rect, ScreenPoint};
+    let (Ok(position), Ok(size), Ok(scale)) = (
+        overlay.outer_position(),
+        overlay.outer_size(),
+        overlay.scale_factor(),
+    ) else {
+        return false;
+    };
+    let avatar = Rect {
+        left: position.x,
+        top: position.y,
+        right: position.x + size.width as i32,
+        bottom: position.y + size.height as i32,
+    };
+    let center = ScreenPoint {
+        x: avatar.left + avatar.width() / 2,
+        y: avatar.top + avatar.height() / 2,
+    };
+    let Some(geometry) = linux_desktop(overlay, false, Some(center)) else {
+        return false;
+    };
+    let Some(config) = panel
+        .app_handle()
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|config| config.label == panel.label())
+    else {
+        return false;
+    };
+    let px = |logical: f64| (logical * scale).round() as i32;
+    let reply = panel.label() == "reply";
+    let size = (px(config.width), px(config.height));
+    let minimum = if reply { size } else { (px(160.0), px(180.0)) };
+    let Some(frame) = panel_frame(
+        avatar,
+        geometry.companion_area,
+        None,
+        size,
+        minimum,
+        px(8.0),
+        reply,
+    ) else {
+        return false;
+    };
+    let position = tauri::PhysicalPosition::new(frame.left, frame.top);
+    let size = tauri::PhysicalSize::new(frame.width() as u32, frame.height() as u32);
+    (panel
+        .outer_position()
+        .is_ok_and(|current| current == position)
+        || panel.set_position(position).is_ok())
+        && (panel.outer_size().is_ok_and(|current| current == size) || panel.set_size(size).is_ok())
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn anchor(_: &WebviewWindow, _: &WebviewWindow) -> bool {
     false
 }

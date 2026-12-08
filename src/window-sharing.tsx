@@ -28,7 +28,7 @@ export function useWindowSharing(enabled = true) {
   return sharing;
 }
 
-export function WindowSharingPanel({ sharing, connected }: { sharing: SharingStatus; connected: boolean }) {
+export function WindowSharingPanel({ sharing, connected, provider }: { sharing: SharingStatus; connected: boolean; provider: string }) {
   const [choices, setChoices] = useState<ShareableSource[] | null>(null);
   const [selected, setSelected] = useState('');
   const [pending, setPending] = useState(false);
@@ -74,7 +74,7 @@ export function WindowSharingPanel({ sharing, connected }: { sharing: SharingSta
           event.preventDefault();
           if (selected && !pending) void change('start');
         }}>
-          <p id="sharing-details">Lynn may send ChatGPT a snapshot about once a minute while the shared source is active. You can also ask about what you’re watching in chat. Snapshots stay out of chat history, and Quiet mode pauses sharing.</p>
+          <p id="sharing-details">Lynn may send {provider} a snapshot about once a minute while the shared source is active. Ask about what you’re watching in chat, or share a display if you switch between apps. Snapshots stay out of chat history, and Quiet mode pauses sharing.</p>
           <label htmlFor="shared-window-select">What to share</label>
           <select aria-describedby="sharing-details" id="shared-window-select" value={selected}
             disabled={pending} onChange={event => setSelected(event.target.value)}>
@@ -87,13 +87,14 @@ export function WindowSharingPanel({ sharing, connected }: { sharing: SharingSta
             })}
           </select>
           {choices.some(source => source.id === selected && source.kind === 'display') &&
-            <p className="sharing-scope">Everything visible on this display can be sent to ChatGPT, including notifications.</p>}
+            <p className="sharing-scope">Other visible content can be sent to {provider}, including notifications.</p>}
+          {provider === 'Gemini' && <p className="sharing-scope">Google may use unpaid API inputs to improve its products. Share only content you’re comfortable sending.</p>}
           <div className="sharing-actions">
             <button className="primary" disabled={!selected || pending}>Start sharing</button>
             <button type="button" className="quiet-button" disabled={pending} onClick={() => void refresh()}>Refresh list</button>
           </div>
         </form>}
-    </> : <p>Connect ChatGPT to share a display or window.</p>}
+    </> : <p>Connect an AI provider to share a display or window.</p>}
     {sharing.notice && <p role="status">{sharing.notice}</p>}
     {error && <p role="alert">{error}</p>}
   </section>;

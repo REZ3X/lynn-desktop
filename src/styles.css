@@ -278,6 +278,9 @@ button:focus-visible { outline: 2px solid #6b3f77; outline-offset: 4px; }
 .setup-content { max-width: 29rem; padding: 1.3rem 1.6rem 1.4rem; }
 .setup-content .connection-panel { border: 0; padding: 0; }
 .setup-content .connection-panel h2 { font-size: 1.12rem; }
+.setup-content .connection-panel + .connection-panel { margin-top: .95rem; }
+.provider-key { width: 100%; margin-top: .25rem; padding: .42rem .55rem; border: 1px solid #c8b3cc; border-radius: .42rem; background: #fffafd; }
+.provider-key:focus-visible { outline: 2px solid #825a8d; outline-offset: 2px; }
 .setup-content .primary { width: 100%; min-height: 2.6rem; }
 .setup-content .connection-panel > div { display: grid; }
 .setup-preview { width: 100%; margin-top: .55rem; min-height: 2.4rem; border: 1px solid #c8b3cc; border-radius: .6rem; color: #5b3b72; }

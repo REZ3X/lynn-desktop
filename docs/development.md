@@ -43,3 +43,7 @@ The drawer shows selectable options for the active clarification turn. Browser c
 ## 0.1.18 signed-out preview and plan eligibility
 
 The wizard lists eligible ChatGPT Plus and Pro accounts and explains model and allowance limits. Browser fixtures verify the optional preview, wizard refresh on reopen, suppression of menu and timed chat while disconnected, and restoration after the connection changes. On Windows, sign out from the drawer, reopen the wizard through the tray, then preview Lynn. Check taps, dragging, and movement without the drawer or unsolicited replies.
+
+## 0.1.19 providers, capture and AppImage
+
+Test text, screenshots, attachments and one entertainment action through each provider. Open Lynn’s chat during a climb and from a perch, then verify she lands and stays on the floor. Share a display, ask what is visible, switch apps and ask “What about now?” Verify Lynn is masked in the AI frame and visible in a normal Windows screenshot. On Linux, launch the AppImage on an X11 desktop with a Secret Service keyring, open and close the drawer, and restart to check the saved connection.

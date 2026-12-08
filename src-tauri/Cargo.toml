@@ -1,6 +1,6 @@
 [package]
 name = "lynn-desktop"
-version = "0.1.18"
+version = "0.1.19"
 edition = "2021"
 
 [build-dependencies]
@@ -24,9 +24,11 @@ url = "2"
 uuid = { version = "1", features = ["v4"] }
 zeroize = "1"
 
+[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
+tauri-plugin-single-instance = "2"
+
 [target.'cfg(windows)'.dependencies]
 png = "0.18"
-tauri-plugin-single-instance = "2"
 windows-capture = "2.0.1"
 windows = { version = "0.62", features = ["Foundation_Collections", "Media_Control", "Win32_System_Com", "Win32_UI_Accessibility"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Dwm", "Win32_Security_Cryptography", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse"] }

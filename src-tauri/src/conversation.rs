@@ -6,7 +6,8 @@ use std::path::Path;
 use crate::{browser_action::BrowserAction, media::Attachment};
 
 const RECENT_TURNS: i64 = 40;
-const CONTEXT_TURNS: i64 = 12;
+const CONTEXT_TURNS: i64 = 40;
+const CONTEXT_BYTES: usize = 64_000;
 pub const MAX_MESSAGE_BYTES: usize = 4000;
 pub const MAX_MEMORY_BYTES: usize = 1200;
 
@@ -141,6 +142,18 @@ impl<'a> Conversation<'a> {
         )
     }
 
+    pub fn last_question_used_shared_view(&self) -> rusqlite::Result<bool> {
+        self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM conversation_shared_views WHERE turn_id = (
+                SELECT id FROM conversation_turns WHERE account = ?1 AND prompt != ''
+                AND NOT EXISTS (SELECT 1 FROM conversation_browser_actions WHERE turn_id = conversation_turns.id)
+                ORDER BY id DESC LIMIT 1
+            ))",
+            [self.account],
+            |row| row.get(0),
+        )
+    }
+
     pub fn add_proactive_reply(&self, reply: &str) -> rusqlite::Result<()> {
         self.db.execute(
             "INSERT INTO conversation_turns (account, prompt, reply) VALUES (?1, '', ?2)",
@@ -236,7 +249,7 @@ impl<'a> Conversation<'a> {
             AND NOT EXISTS (SELECT 1 FROM conversation_browser_actions AS action WHERE action.turn_id = conversation_turns.id)
             ORDER BY id DESC LIMIT ?3",
         )?;
-        let turns = stmt
+        let mut turns = stmt
             .query_map(params![self.account, id, CONTEXT_TURNS], |row| {
                 Ok((
                     row.get::<_, i64>(0)?,
@@ -245,6 +258,16 @@ impl<'a> Conversation<'a> {
                 ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut bytes = 0;
+        let retained = turns
+            .iter()
+            .take_while(|(_, prompt, reply)| {
+                bytes += prompt.len() + reply.as_ref().map_or(0, String::len);
+                bytes <= CONTEXT_BYTES
+            })
+            .count()
+            .max(1);
+        turns.truncate(retained);
         let mut input = Vec::with_capacity(turns.len() * 2 + 1);
         if let Some(note) = self.memory()? {
             let context = json!({ "saved_note": note });
@@ -330,7 +353,7 @@ mod tests {
         let turn = chat.start_with_shared_view(prompt).unwrap();
         let mut outgoing = chat.input(turn).unwrap();
         let current = [137, 80, 78, 71];
-        crate::media::add_shared_view(&mut outgoing, prompt, &current).unwrap();
+        crate::media::add_shared_view(&mut outgoing, prompt, &current, "selected display").unwrap();
         assert_eq!(
             outgoing[0]["content"][1]["image_url"],
             crate::media::png_url(&current)

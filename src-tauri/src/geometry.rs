@@ -36,7 +36,7 @@ pub struct DesktopGeometry {
     pub landing_windows: Option<Vec<Rect>>,
 }
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "linux", test))]
 fn beside(
     avatar: Rect,
     area: Rect,
@@ -82,7 +82,7 @@ fn beside(
     Some((x, y))
 }
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "linux", test))]
 pub fn panel_frame(
     avatar: Rect,
     area: Rect,
@@ -538,6 +538,46 @@ fn tray_overflow() -> Option<Rect> {
 #[cfg(not(windows))]
 pub fn desktop(_: bool, _: Option<ScreenPoint>) -> Option<DesktopGeometry> {
     None
+}
+
+#[cfg(target_os = "linux")]
+pub fn linux_desktop(
+    overlay: &tauri::WebviewWindow,
+    under_cursor: bool,
+    center: Option<ScreenPoint>,
+) -> Option<DesktopGeometry> {
+    let by_point = |x, y| overlay.monitor_from_point(x, y).ok().flatten();
+    let primary = || overlay.primary_monitor().ok().flatten();
+    let current = center
+        .and_then(|point| by_point(f64::from(point.x), f64::from(point.y)))
+        .or_else(|| overlay.current_monitor().ok().flatten())
+        .or_else(primary)?;
+    let work = under_cursor
+        .then(|| {
+            let position = overlay.cursor_position().ok()?;
+            by_point(position.x, position.y)
+        })
+        .flatten()
+        .unwrap_or_else(|| current.clone());
+    let bounds = |monitor: &tauri::Monitor| {
+        let area = monitor.work_area();
+        Rect {
+            left: area.position.x,
+            top: area.position.y,
+            right: area.position.x + area.size.width as i32,
+            bottom: area.position.y + area.size.height as i32,
+        }
+    };
+    Some(DesktopGeometry {
+        work_area: bounds(&work),
+        companion_area: bounds(&current),
+        foreground: None,
+        fullscreen: false,
+        idle_ms: None,
+        overflow: None,
+        chat_open: false,
+        landing_windows: None,
+    })
 }
 
 #[cfg(windows)]

@@ -81,22 +81,21 @@ function Overlay() {
   }, [chatEnabled]);
   const gesture = [tap, movement.glance, expression].reduce<Gesture | null>(
     (latest, candidate) => candidate && (!latest || candidate.at > latest.at) ? candidate : latest, null);
+  const openChat = () => {
+    setTap({ kind: 'tap', at: performance.now() });
+    if (chatEnabled) void invoke('show_chat').catch(console.error);
+  };
 
   return <button className="companion" aria-label={chatEnabled ? (sharing.title ? 'Open Lynn, screen sharing active' : 'Open Lynn') : 'Lynn avatar preview'} data-grabbing={movement.grabbing}
     data-pose={movement.motion.pose}
     onPointerDown={movement.onPointerDown} onPointerMove={movement.onPointerMove}
-    onPointerUp={event => movement.release(event)} onPointerCancel={event => movement.release(event, true)}
+    onPointerUp={event => { if (movement.release(event)) openChat(); }} onPointerCancel={event => movement.release(event, true)}
     onLostPointerCapture={event => movement.release(event, true)}
     onContextMenu={event => {
       event.preventDefault();
       if (chatEnabled) void invoke('show_chat', { options: true }).catch(console.error);
     }}
-    onClick={event => {
-      if (event.detail === 0 || !movement.suppressClick.current) {
-        setTap({ kind: 'tap', at: performance.now() });
-        if (chatEnabled) void invoke('show_chat').catch(console.error);
-      }
-    }}>
+    onClick={event => { if (event.detail === 0) openChat(); }}>
     <BundledAvatar motion={movement.motion} visible={movement.visible} gesture={gesture} />
     {chatEnabled && sharing.title && <span className="sharing-indicator">Screen sharing</span>}
   </button>;
@@ -127,7 +126,9 @@ function ReplyBubble() {
   </div>;
 }
 
-type ConnectionStatus = { connected: boolean; account: string | null; registered: boolean };
+type AiProvider = 'chatgpt' | 'gemini';
+type ConnectionStatus = { connected: boolean; account: string | null; registered: boolean;
+  chatgpt: boolean; gemini: boolean; provider: AiProvider | null; screenSharing?: boolean };
 type Turn = { id: number; prompt: string; reply: string | null; proactive?: boolean; sharedView?: boolean; attachmentKind?: Attachment['kind'] | null; choice?: { question: string; options: string[] } };
 type ChatRequest = { kind: 'send'; prompt: string; attachment?: Attachment; includeSharedView?: boolean } | { kind: 'retry'; id: number } | { kind: 'choose'; sourceTurn: number; number: number };
 
@@ -139,6 +140,7 @@ function Controls({ surface }: { surface: 'setup' | 'chat' | 'preview' }) {
   const [status, setStatus] = useState('');
   const [connection, setConnection] = useState<ConnectionStatus | null>(null);
   const [savedConnectionError, setSavedConnectionError] = useState(false);
+  const [addingGemini, setAddingGemini] = useState(false);
   const [pending, setPending] = useState(false);
   const [reply, setReply] = useState('');
   const [turns, setTurns] = useState<Turn[]>([]);
@@ -199,9 +201,11 @@ function Controls({ surface }: { surface: 'setup' | 'chat' | 'preview' }) {
       void load();
     }) : surface === 'setup' ? listen('setup-opened', () => { void load(); }) : null;
     const proactive = isChat ? listen('proactive-chat', () => { void load(); }) : null;
+    const providerChange = isChat ? listen('provider-changed', () => { void load(); }) : null;
     if (ready) void ready.then(load).catch(console.error);
     else void load();
     if (proactive) void proactive.catch(console.error);
+    if (providerChange) void providerChange.catch(console.error);
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && !event.isComposing) dismiss();
     };
@@ -211,6 +215,7 @@ function Controls({ surface }: { surface: 'setup' | 'chat' | 'preview' }) {
       window.removeEventListener('keydown', onKeyDown);
       if (ready) void ready.then(stop => stop()).catch(console.error);
       if (proactive) void proactive.then(stop => stop()).catch(console.error);
+      if (providerChange) void providerChange.then(stop => stop()).catch(console.error);
     };
   }, [isChat, surface]);
 
@@ -258,9 +263,9 @@ function Controls({ surface }: { surface: 'setup' | 'chat' | 'preview' }) {
       if (action === 'connect') {
         const result = await invoke<ConnectionStatus>('preview_connect');
         setConnection(result);
-        if (isChat) setTurns(await invoke<Turn[]>('chat_history'));
-        setStatus(result.connected ? 'ChatGPT plan access granted.' : 'ChatGPT hasn’t granted plan access. Use an eligible Plus or Pro account and allow plan usage.');
-        if (result.connected) {
+        if (isChat) setTurns(result.connected ? await invoke<Turn[]>('chat_history') : []);
+        setStatus(result.chatgpt ? 'ChatGPT plan access granted.' : 'ChatGPT hasn’t granted plan access. Use an eligible Plus or Pro account and allow plan usage.');
+        if (result.chatgpt) {
           if (isChat) {
             focusRequested.current = true;
             setOptions(false);
@@ -269,15 +274,40 @@ function Controls({ surface }: { surface: 'setup' | 'chat' | 'preview' }) {
       } else {
         const revoked = await invoke<boolean>('preview_disconnect');
         setSavedConnectionError(false);
-        setConnection(await invoke<ConnectionStatus>('preview_status'));
-        if (isChat) setTurns([]);
-        setStatus(revoked ? 'Disconnected from Lynn.' : 'Disconnected on this device. Review Lynn’s app access in ChatGPT settings.');
+        const result = await invoke<ConnectionStatus>('preview_status');
+        setConnection(result);
+        if (isChat) setTurns(result.connected ? await invoke<Turn[]>('chat_history') : []);
+        setStatus(revoked ? 'ChatGPT disconnected.' : 'ChatGPT disconnected on this device. Review Lynn’s app access in ChatGPT settings.');
       }
     } catch (error) {
       setStatus(String(error));
     } finally {
       busy.current = false;
       setPending(false);
+    }
+  };
+  const changeAi = async (command: 'gemini_connect' | 'gemini_disconnect' | 'select_provider', args?: { key: string } | { provider: AiProvider }) => {
+    if (busy.current) return;
+    busy.current = true;
+    setPending(true);
+    setStatus('');
+    try {
+      const result = await invoke<ConnectionStatus>(command, args);
+      setConnection(result);
+      setAddingGemini(false);
+      setSavedConnectionError(false);
+      setIncludeSharedView(false);
+      if (isChat) {
+        setTurns([]);
+        if (result.connected) setTurns(await invoke<Turn[]>('chat_history'));
+      } else if (result.connected) {
+        await invoke('open_preview');
+      }
+    } catch (error) {
+      setStatus(String(error));
+    } finally {
+      setPending(false);
+      busy.current = false;
     }
   };
   const send = async (request: ChatRequest) => {
@@ -334,18 +364,49 @@ function Controls({ surface }: { surface: 'setup' | 'chat' | 'preview' }) {
   };
 
   const connectionPanel = <>
+      {connection?.chatgpt && connection.gemini && <section className="connection-panel" aria-labelledby="provider-heading">
+        <h2 id="provider-heading" className="mb-2 text-sm font-semibold">Active AI</h2>
+        <div className="flex flex-wrap gap-2" role="group" aria-label="Choose an AI provider">
+          {(['chatgpt', 'gemini'] as const).map(provider => <button key={provider} type="button"
+            className={connection.provider === provider ? 'primary' : 'quiet-button'}
+            aria-pressed={connection.provider === provider} disabled={pending || connection.provider === provider}
+            onClick={() => { void changeAi('select_provider', { provider }); }}>{provider === 'chatgpt' ? 'ChatGPT' : 'Gemini'}</button>)}
+        </div>
+        <p className="mt-2 text-xs">Each connection has its own local conversation and saved note. Switching ends screen sharing.</p>
+      </section>}
       <section className="connection-panel" aria-labelledby="connection-heading">
         <h2 id="connection-heading" className="mb-2 text-sm font-semibold">ChatGPT connection</h2>
-        <p className="mb-3 text-sm">{connection?.connected
+        <p className="mb-3 text-sm">{connection?.chatgpt
           ? (connection.account ?? 'ChatGPT account connected')
-          : connection || savedConnectionError ? 'Connect your ChatGPT account to chat with Lynn.' : 'Checking your connection…'}</p>
+          : connection || savedConnectionError ? 'Requires an eligible ChatGPT Plus or Pro account.' : 'Checking your connection…'}</p>
         <div className="flex flex-wrap gap-3">
-          {connection?.connected ? <button className="quiet-button" disabled={pending} onClick={() => { void checkConnection('disconnect'); }}>Disconnect</button>
+          {connection?.chatgpt ? <button className="quiet-button" disabled={pending} onClick={() => { void checkConnection('disconnect'); }}>Disconnect ChatGPT</button>
             : savedConnectionError ? <button disabled={pending} onClick={() => { void checkConnection('disconnect'); }}>Remove saved connection</button>
             : <button className="primary" disabled={pending || connection === null} onClick={() => { void checkConnection('connect'); }}>
               {connection?.registered ? 'Reconnect to ChatGPT' : 'Continue with ChatGPT'}
             </button>}
         </div>
+      </section>
+      <section className="connection-panel" aria-labelledby="gemini-heading">
+        <h2 id="gemini-heading" className="mb-2 text-sm font-semibold">Gemini connection</h2>
+        <p className="mb-3 text-sm">{connection?.gemini ? 'Gemini Flash-Lite connected.' : 'Use a Gemini API key from Google AI Studio.'}</p>
+        {addingGemini ? <form onSubmit={event => {
+          event.preventDefault();
+          const data = new FormData(event.currentTarget);
+          const key = data.get('gemini-key');
+          if (typeof key === 'string' && key.trim()) void changeAi('gemini_connect', { key });
+        }}>
+          <label className="block text-sm" htmlFor="gemini-key">Gemini API key</label>
+          <input className="provider-key" id="gemini-key" name="gemini-key" type="password" required
+            autoComplete="off" spellCheck={false} disabled={pending} aria-describedby="gemini-data-use" />
+          <p id="gemini-data-use" className="my-2 text-xs">Google may use unpaid API requests to improve its products. Keep private messages, files, and screen content out of the unpaid tier.</p>
+          <div className="flex flex-wrap gap-2">
+            <button className="primary" disabled={pending}>Connect Gemini</button>
+            <button className="quiet-button" type="button" disabled={pending} onClick={() => setAddingGemini(false)}>Cancel</button>
+          </div>
+        </form> : connection?.gemini
+          ? <button className="quiet-button" disabled={pending} onClick={() => { void changeAi('gemini_disconnect'); }}>Disconnect Gemini</button>
+          : <button className="quiet-button" disabled={pending} onClick={() => setAddingGemini(true)}>Add Gemini API key</button>}
       </section>
       {surface === 'setup' && !connection?.connected && <button className="setup-preview" disabled={pending}
         onClick={() => { void openOverlay(); }}>Preview Lynn on desktop</button>}
@@ -366,8 +427,10 @@ function Controls({ surface }: { surface: 'setup' | 'chat' | 'preview' }) {
         void invoke('find_another_spot').catch(error => setStatus(String(error)));
       }}>Find another spot</button>
       {connectionPanel}
-      <WindowSharingPanel sharing={sharing} connected={Boolean(connection?.connected)} />
-      {connection?.registered && <MemoryPanel key={connection.account ?? 'account'} pending={pending}
+      {connection?.screenSharing === false ? <section className="sharing-panel">
+        <h2>Screen sharing</h2><p>Live capture is available on Windows. You can attach a screenshot here.</p>
+      </section> : <WindowSharingPanel sharing={sharing} connected={Boolean(connection?.connected)} provider={connection?.provider === 'gemini' ? 'Gemini' : 'ChatGPT'} />}
+      {connection?.connected && <MemoryPanel key={connection.provider + (connection.account ?? '')} pending={pending}
         setPending={value => { busy.current = value; setPending(value); }} />}
       {turns.length > 0 && <div className="chat-delete">
         {confirmClear ? <>
@@ -468,15 +531,14 @@ function Controls({ surface }: { surface: 'setup' | 'chat' | 'preview' }) {
     <div className="setup-content" aria-busy={pending}>
       {connectionPanel}
       <div className="setup-plan">
-        <p>AI features require an eligible <strong>ChatGPT Plus or Pro</strong> account.</p>
+        <p>Choose ChatGPT or Gemini to enable AI chat.</p>
         <details>
-          <summary>What your plan covers</summary>
-          <p>Chat and AI screen comments use your plan’s allowance. Images, PDFs, and shared views need a compatible model. Lynn reads video clips as still frames.</p>
-          <p>Playback and tab controls run locally after sign-in. Support depends on Windows and your browser.</p>
+          <summary>AI usage and media</summary>
+          <p>ChatGPT uses your plan’s allowance. Gemini uses your API quota and can charge for paid usage. Lynn reads video clips as still frames. Playback and tab controls depend on your desktop and browser.</p>
         </details>
       </div>
       {!connection?.connected && <p className="setup-preview-note">Desktop preview is available without signing in. Lynn can roam and react to taps.</p>}
-      <p className="setup-privacy">Your conversation lives on this device. Messages and attachments you send are processed by ChatGPT.</p>
+      <p className="setup-privacy">Your conversation lives on this device. Your active AI provider processes the recent context, messages, and attachments you send.</p>
       {status && <p className="setup-status" role="status">{status}</p>}
     </div>
   </main>;
