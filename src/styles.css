@@ -234,6 +234,10 @@ button:focus-visible { outline: 2px solid #6b3f77; outline-offset: 4px; }
 .chat-user, .chat-lynn { width: fit-content; max-width: 88%; padding: .48rem .62rem; border-radius: .85rem; font-size: .84rem; line-height: 1.42; white-space: pre-wrap; overflow-wrap: anywhere; }
 .chat-user { justify-self: end; background: #eee4f3; border-bottom-right-radius: .38rem; }
 .chat-lynn { background: #f5edf3; border-bottom-left-radius: .38rem; }
+.chat-action { display: block; margin-top: .48rem; padding: .32rem .55rem; border: 1px solid #c5a7c9; border-radius: .48rem; background: #fff9fd; color: #603b69; font-size: .78rem; font-weight: 650; }
+.chat-action:hover:enabled { background: #eadced; }
+.chat-action:focus-visible { outline: 2px solid #825a8d; outline-offset: 2px; }
+.chat-action:disabled { opacity: .65; }
 .chat-clarification { width: min(100%, 18.5rem); max-width: 96%; }
 .chat-clarification ol { display: grid; gap: .27rem; margin-top: .45rem; }
 .chat-clarification button {
@@ -278,6 +282,9 @@ button:focus-visible { outline: 2px solid #6b3f77; outline-offset: 4px; }
 .setup-content { max-width: 29rem; padding: 1.3rem 1.6rem 1.4rem; }
 .setup-content .connection-panel { border: 0; padding: 0; }
 .setup-content .connection-panel h2 { font-size: 1.12rem; }
+.setup-content .connection-panel + .connection-panel { margin-top: .95rem; }
+.provider-key { width: 100%; margin-top: .25rem; padding: .42rem .55rem; border: 1px solid #c8b3cc; border-radius: .42rem; background: #fffafd; }
+.provider-key:focus-visible { outline: 2px solid #825a8d; outline-offset: 2px; }
 .setup-content .primary { width: 100%; min-height: 2.6rem; }
 .setup-content .connection-panel > div { display: grid; }
 .setup-preview { width: 100%; margin-top: .55rem; min-height: 2.4rem; border: 1px solid #c8b3cc; border-radius: .6rem; color: #5b3b72; }

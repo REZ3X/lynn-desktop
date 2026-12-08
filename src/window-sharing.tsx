@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 
 type CaptureKind = 'display' | 'window';
 type SharingStatus = { title: string | null; notice: string | null; kind: CaptureKind | null };
@@ -28,10 +28,15 @@ export function useWindowSharing(enabled = true) {
   return sharing;
 }
 
-export function WindowSharingPanel({ sharing, connected }: { sharing: SharingStatus; connected: boolean }) {
+export function WindowSharingPanel({ sharing, connected, provider, onStarted, onCancel, answerAfterSharing = false }: {
+  sharing: SharingStatus; connected: boolean; provider: string;
+  onStarted?: () => void; onCancel?: () => void; answerAfterSharing?: boolean;
+}) {
+  const id = useId();
+  const inline = Boolean(onCancel);
   const [choices, setChoices] = useState<ShareableSource[] | null>(null);
   const [selected, setSelected] = useState('');
-  const [pending, setPending] = useState(false);
+  const [pending, setPending] = useState(inline && connected && !sharing.title);
   const [error, setError] = useState('');
 
   async function refresh() {
@@ -48,6 +53,10 @@ export function WindowSharingPanel({ sharing, connected }: { sharing: SharingSta
     }
   }
 
+  useEffect(() => {
+    if (inline && connected && !sharing.title) void refresh();
+  }, [inline, connected, sharing.title]);
+
   async function change(action: 'start' | 'stop') {
     setPending(true);
     setError('');
@@ -56,6 +65,7 @@ export function WindowSharingPanel({ sharing, connected }: { sharing: SharingSta
       else await invoke('stop_window_sharing');
       setChoices(null);
       setSelected('');
+      if (action === 'start') onStarted?.();
     } catch (error) {
       setError(String(error));
     } finally {
@@ -63,20 +73,20 @@ export function WindowSharingPanel({ sharing, connected }: { sharing: SharingSta
     }
   }
 
-  return <section className="sharing-panel" aria-labelledby="sharing-heading">
-    <h2 id="sharing-heading">Screen sharing</h2>
+  return <section className="sharing-panel" aria-labelledby={`${id}-heading`}>
+    <h2 id={`${id}-heading`}>Screen sharing</h2>
     {sharing.title ? <>
       <p className="shared-window-title" role="status">Sharing {sharing.title}</p>
       <button className="quiet-button" disabled={pending} onClick={() => void change('stop')}>Stop sharing</button>
     </> : connected ? <>
-      {choices === null ? <button className="quiet-button" disabled={pending} onClick={() => void refresh()}>Choose a display or window</button>
+      {choices === null ? <button className="quiet-button" disabled={pending} onClick={() => void refresh()}>{pending ? 'Finding displays and windows…' : 'Choose a display or window'}</button>
         : <form onSubmit={event => {
           event.preventDefault();
           if (selected && !pending) void change('start');
         }}>
-          <p id="sharing-details">Lynn may send ChatGPT a snapshot about once a minute while the shared source is active. You can also ask about what you’re watching in chat. Snapshots stay out of chat history, and Quiet mode pauses sharing.</p>
-          <label htmlFor="shared-window-select">What to share</label>
-          <select aria-describedby="sharing-details" id="shared-window-select" value={selected}
+          <p id={`${id}-details`}>Lynn can send {provider} snapshots of this source to answer questions or make occasional comments. Quiet mode pauses sharing.</p>
+          <label htmlFor={`${id}-source`}>What to share</label>
+          <select aria-describedby={`${id}-details`} id={`${id}-source`} value={selected}
             disabled={pending} onChange={event => setSelected(event.target.value)}>
             <option value="">{choices.length ? 'Select a source' : 'No sources available'}</option>
             {(['display', 'window'] as const).map(kind => {
@@ -87,14 +97,16 @@ export function WindowSharingPanel({ sharing, connected }: { sharing: SharingSta
             })}
           </select>
           {choices.some(source => source.id === selected && source.kind === 'display') &&
-            <p className="sharing-scope">Everything visible on this display can be sent to ChatGPT, including notifications.</p>}
+            <p className="sharing-scope">Other visible content can be sent to {provider}, including notifications.</p>}
+          {provider === 'Gemini' && <p className="sharing-scope">Google may use unpaid API inputs to improve its products. Share only content you’re comfortable sending.</p>}
           <div className="sharing-actions">
-            <button className="primary" disabled={!selected || pending}>Start sharing</button>
+            <button className="primary" disabled={!selected || pending}>{answerAfterSharing ? 'Share and answer' : 'Start sharing'}</button>
             <button type="button" className="quiet-button" disabled={pending} onClick={() => void refresh()}>Refresh list</button>
           </div>
         </form>}
-    </> : <p>Connect ChatGPT to share a display or window.</p>}
+    </> : <p>Connect an AI provider to share a display or window.</p>}
     {sharing.notice && <p role="status">{sharing.notice}</p>}
     {error && <p role="alert">{error}</p>}
+    {onCancel && <button className="quiet-button" disabled={pending && choices !== null} onClick={onCancel}>Cancel</button>}
   </section>;
 }

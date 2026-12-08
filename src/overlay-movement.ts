@@ -193,6 +193,18 @@ export function useOverlayMovement(chatEnabled: boolean) {
             setGrabbing(false);
             await invoke('companion_grip', { grabbed: false });
           }
+        } else if (geometry?.chatOpen && safeArea && placement) {
+          const floor = contain({ x: placement.x, y: safeArea.bottom }, safeArea, size);
+          const distance = Math.max(1, Math.min(dt, 0.05) * 1280);
+          const y = reduced.matches || placement.y >= floor.y ? floor.y : Math.min(floor.y, placement.y + distance);
+          next = { x: floor.x, y, facing: placement.facing, pose: y < floor.y ? 'toss' : 'idle' };
+          if (placement.pose !== 'idle' || y !== placement.y) restUntil = now + 1200;
+          velocity = null;
+          landedOn = null;
+          unsupportedAt = null;
+          dropFromTop = undefined;
+          target = null;
+          edgeApproach = null;
         } else if (recovery !== placement) {
           velocity = null;
           landedOn = null;
@@ -352,10 +364,11 @@ export function useOverlayMovement(chatEnabled: boolean) {
 
   function release(event: PointerEvent<HTMLButtonElement>, canceled = false) {
     const current = grab.current;
-    if (!current || current.id !== event.pointerId || current.released) return;
+    if (!current || current.id !== event.pointerId || current.released) return false;
     onPointerMove(event);
     current.released = true;
     current.canceled = canceled;
+    return !canceled && !current.moved && !suppressClick.current;
   }
 
   return { motion, visible, grabbing, glance, onPointerDown, onPointerMove, release, suppressClick };

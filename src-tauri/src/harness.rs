@@ -19,6 +19,7 @@ pub enum Scope {
     Reaction,
     TogglePlayback,
     NextTrack,
+    AskForView,
 }
 
 impl Scope {
@@ -120,6 +121,7 @@ impl Scope {
             Self::Reaction => ("show_reaction", "Play a visible reaction on Lynn. Respect the mood the user specifically requested."),
             Self::TogglePlayback => ("toggle_playback", "Send the Windows play/pause command to the current media app."),
             Self::NextTrack => ("next_track", "Send the Windows next-track command to the current media app."),
+            Self::AskForView => ("request_shared_view", "Offer the user a screen sharing button if their question needs a view of their screen. This does not start sharing or capture an image."),
         };
         let properties = match self {
             Self::Search(_) => {
@@ -202,6 +204,7 @@ impl Scope {
             Self::Perch => Action::Perch,
             Self::TogglePlayback => Action::Media(MediaKey::Toggle),
             Self::NextTrack => Action::Media(MediaKey::Next),
+            Self::AskForView => Action::AskForView,
             Self::Search(_) | Self::Reaction => unreachable!(),
         })
     }
@@ -234,6 +237,9 @@ pub fn finish_tool_turn(
             None,
         ),
     };
+    if scope == Scope::AskForView {
+        return Ok(Some((result, Expression::Neutral)));
+    }
 
     // Replay the same response context and the verified local outcome.
     input.extend(output);
@@ -252,6 +258,7 @@ pub enum Action {
     Perch,
     React(Expression),
     Media(MediaKey),
+    AskForView,
 }
 
 #[derive(Clone, Copy)]
@@ -357,13 +364,13 @@ mod tests {
                 assert_eq!(context[context.len()-3], thought);
                 assert_eq!(context[context.len()-2], call);
                 assert_eq!(context.last().unwrap(), &json!({
-                    "type":"function_call_output","call_id":"call_test","output":"I sent YouTube to your browser."
+                    "type":"function_call_output","call_id":"call_test","output":browser_action::VIDEO_HANDOFF
                 }));
                 Err("The network failed after the browser opened.".into())
             },
         ).unwrap().unwrap();
         assert_eq!(opens, 1);
-        assert_eq!(reply, "I sent YouTube to your browser.");
+        assert_eq!(reply, browser_action::VIDEO_HANDOFF);
         assert_eq!(mood, Expression::Neutral);
         assert!(chat.action_was_claimed(turn).unwrap());
         chat.finish(turn, &reply).unwrap();
@@ -391,4 +398,23 @@ mod tests {
         );
         assert!(reply.is_err());
     }
+}
+#[test]
+fn provider_can_offer_sharing_without_an_os_action_or_another_model_turn() {
+    let scope = Scope::AskForView;
+    let call = json!({"type":"function_call","namespace":"lynn","name":"request_shared_view","arguments":"{}","call_id":"view_offer"});
+    let reply = finish_tool_turn(
+        scope,
+        "Which button do I click here?",
+        Vec::new(),
+        vec![call],
+        |action| {
+            assert!(matches!(action, Action::AskForView));
+            Ok(("Choose what to share.".into(), None))
+        },
+        |_| panic!("A consent prompt is a local response, not another inference call"),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(reply.0, "Choose what to share.");
 }

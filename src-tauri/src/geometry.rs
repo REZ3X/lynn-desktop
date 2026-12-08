@@ -36,7 +36,7 @@ pub struct DesktopGeometry {
     pub landing_windows: Option<Vec<Rect>>,
 }
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "linux", test))]
 fn beside(
     avatar: Rect,
     area: Rect,
@@ -82,7 +82,7 @@ fn beside(
     Some((x, y))
 }
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "linux", test))]
 pub fn panel_frame(
     avatar: Rect,
     area: Rect,
@@ -538,6 +538,20 @@ fn tray_overflow() -> Option<Rect> {
 #[cfg(not(windows))]
 pub fn desktop(_: bool, _: Option<ScreenPoint>) -> Option<DesktopGeometry> {
     None
+}
+
+#[cfg(target_os = "linux")]
+pub fn monitor_desktop(work_area: Rect, companion_area: Rect) -> DesktopGeometry {
+    DesktopGeometry {
+        work_area,
+        companion_area,
+        foreground: None,
+        fullscreen: false,
+        idle_ms: None,
+        overflow: None,
+        chat_open: false,
+        landing_windows: None,
+    }
 }
 
 #[cfg(windows)]

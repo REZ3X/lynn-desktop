@@ -1,4 +1,4 @@
-name: Windows distribution
+name: Desktop distribution
 
 on:
   push:
@@ -13,6 +13,7 @@ permissions:
 
 jobs:
   build:
+    name: Windows x64
     runs-on: windows-2025
     steps:
       - uses: actions/checkout@v6
@@ -47,6 +48,12 @@ jobs:
           $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
           $files = @(Get-ChildItem src-tauri/target/release/bundle/nsis -Filter '*_x64-setup.exe' -File)
           if ($files.Count -ne 1) { throw 'Expected exactly one Windows x64 setup executable.' }
+          $icon = [IO.File]::ReadAllBytes((Resolve-Path 'src-tauri/icons/icon.ico'))
+          $iconSize = [BitConverter]::ToInt32($icon, 14)
+          $iconOffset = [BitConverter]::ToInt32($icon, 18)
+          $resource = [Convert]::ToHexString($icon, $iconOffset, $iconSize)
+          $installer = [Convert]::ToHexString([IO.File]::ReadAllBytes($files[0].FullName))
+          if (!$installer.Contains($resource, [StringComparison]::Ordinal)) { throw 'The Lynn icon is missing from the installer.' }
           $name = "Lynn-$version-windows-x64-setup.exe"
           New-Item -ItemType Directory -Path distribution | Out-Null
           Copy-Item $files[0].FullName "distribution/$name"
@@ -58,9 +65,63 @@ jobs:
           path: distribution/*
           if-no-files-found: error
 
+  appimage:
+    name: Linux x64 AppImage
+    runs-on: ubuntu-22.04
+    env:
+      APPIMAGE_EXTRACT_AND_RUN: '1'
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Install AppImage build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libsecret-tools xvfb xauth xdotool
+      - name: Set up Rust
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt
+          rustup default 1.100.1
+      - run: npm ci
+      - run: npm test
+      - run: cargo fmt --check --manifest-path src-tauri/Cargo.toml
+      - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+      - run: npm run tauri build -- --bundles appimage
+      - name: Stage and smoke-test the AppImage
+        run: |
+          set -euo pipefail
+          version=$(node -p 'require("./package.json").version')
+          name="Lynn-$version-linux-x64.AppImage"
+          shopt -s nullglob
+          files=(src-tauri/target/release/bundle/appimage/*.AppImage)
+          test "${#files[@]}" -eq 1
+          mkdir distribution
+          install -m 755 "${files[0]}" "distribution/$name"
+          cd distribution
+          printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"package-check","version":"1"}}}' |
+            timeout 30s "./$name" --entertainment-mcp | jq -e '.id == 1 and .result.serverInfo.name == "lynn-entertainment"'
+          dbus-run-session -- xvfb-run -a env WEBKIT_DISABLE_DMABUF_RENDERER=1 bash -eu -c '
+            timeout 35s "$1" >appimage-startup.log 2>&1 &
+            launch=$!
+            trap '\''kill "$launch" 2>/dev/null || true'\'' EXIT
+            if ! timeout 25s xdotool search --sync --onlyvisible --name "^Lynn$"; then
+              cat appimage-startup.log
+              exit 1
+            fi
+          ' _ "./$name"
+          rm appimage-startup.log
+          sha256sum -- "$name" > "$name.sha256"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: lynn-linux-x64
+          path: distribution/*
+          if-no-files-found: error
+
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [build, appimage]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -68,9 +129,10 @@ jobs:
       - uses: actions/checkout@v6
       - uses: actions/download-artifact@v7
         with:
-          name: lynn-windows-x64
+          pattern: lynn-*-x64
           path: distribution
-      - name: Publish the verified installer
+          merge-multiple: true
+      - name: Publish the verified desktop packages
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}

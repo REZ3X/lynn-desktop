@@ -1,25 +1,27 @@
 # Lynn
 
-**Lynn is an Entertainment Harness Research Project by [REZ3X](https://github.com/REZ3X).** It explores how an animated Windows desktop companion can join you while you watch, listen, or work. Lynn moves around your desktop, chats through Sign in with ChatGPT, and can take small entertainment actions when you ask.
+**Lynn is an Entertainment Harness Research Project by [REZ3X](https://github.com/REZ3X).** It explores how an animated desktop companion can join you while you watch, listen, or work. Lynn moves around your desktop, chats through ChatGPT or Gemini, and can take small entertainment actions when you ask.
 
-[Download for Windows](https://github.com/REZ3X/lynn-desktop/releases) · [Guide and releases](https://lynn.rejaka.id/) · [Development](docs/development.md)
+[Download Lynn](https://github.com/REZ3X/lynn-desktop/releases) · [Guide and releases](https://lynn.rejaka.id/) · [Development](docs/development.md)
 
 ## Install and meet Lynn
 
 Download the Windows x64 setup from Releases and run it. Setup installs for the current Windows user and offers to install Microsoft Edge WebView2 if needed. Open **Lynn** from Start. The current preview is unsigned.
 
-Choose **Preview Lynn on desktop** to see her move, perch, and react to your taps without an account. The signed-out avatar stays quiet and its drawer stays closed. Use the tray icon to reopen the wizard and connect ChatGPT.
+Choose **Preview Lynn on desktop** to see her move and react to your taps without an account. The signed-out avatar stays quiet and its drawer stays closed. Use the tray menu’s **Connect AI** item to reopen the wizard.
 
-Lynn's AI features use an eligible ChatGPT Plus or Pro account and that plan’s allowance. Available models determine support for images, PDFs, and shared screen views. Playback and tab controls run on Windows after sign-in, with support depending on your player and browser. [OpenAI sign-in eligibility](https://developers.openai.com/siwc/quickstart)
+Choose an eligible ChatGPT Plus or Pro account or a Gemini API key from Google AI Studio. Add a second connection and switch between them under **Options → Active AI**. Each connection has its own local chat and saved note. Gemini uses the quota and billing tied to your key. Google may use unpaid API inputs to improve its products. [OpenAI sign-in eligibility](https://developers.openai.com/siwc/quickstart) · [Gemini API terms](https://ai.google.dev/gemini-api/terms)
+
+The Linux x64 AppImage preview needs an X11-capable desktop with standard OpenGL, EGL and Wayland client libraries. Mark it executable and run it. If FUSE is unavailable, run the AppImage with `--appimage-extract-and-run`. Install `libsecret-tools` and use a desktop with an unlocked Secret Service keyring to save AI credentials. Windows provides native window perching, media controls, and live screen sharing.
 
 ## What you can do
 
 - **Move with Lynn.** Click her to open chat, right-click to open Options, or drag and release her. Lynn can wander, climb and perch on windows, recover when a perch disappears, and react to your replies. The tray offers **Quiet mode**, **Pause roaming**, visibility, and **Quit**.
 - **Chat and attach files.** Lynn can start a conversation herself. Click her speech bubble to open the drawer and reply. Attach PNG, JPEG, WebP, PDF, UTF-8 text, or subtitle files. Short MP4 and WebM clips are read as sampled still frames. You can edit a saved note for Lynn and clear the local conversation from Options.
-- **Share what you’re watching.** Under **Options → Screen sharing**, choose a window or an entire display. Then ask “What is this video?” or select the screen icon to include a current still. Quiet mode pauses sharing. Stop sharing whenever you want from chat or the tray.
+- **Share what you’re watching on Windows.** Under **Options → Screen sharing**, choose a window or a display. Pick a display when you want to move between apps. Ask “What is this video?” and then “What about now?” to get a fresh view. Quiet mode pauses sharing. Stop sharing from chat or the tray.
 - **Control entertainment.** Ask “What’s playing?”, “Pause Spotify”, “List entertainment tabs”, or “Switch to my YouTube tab”. If several tabs or players match, Lynn asks you to choose. You can also open or search YouTube, Netflix, Spotify, and Twitch in your browser. Page opening and playback are reported separately.
 
-Chat and saved notes live on your device. ChatGPT processes the text and attachments you send, including screen snapshots from a sharing session you start. Lynn keeps those snapshots out of local chat storage. [Data and tools](docs/architecture.md)
+Chat and saved notes live on your device. The selected provider processes recent text context and the attachments you send. Windows display snapshots sent to the AI mask Lynn and her visible controls. Ordinary screenshots can still show them. Lynn keeps sharing snapshots out of local chat storage. [Data and tools](docs/architecture.md)
 
 ## Build from source
 
@@ -31,6 +33,8 @@ npm run tauri dev
 ```
 
 Run `npm test` for movement tests and `cargo test --locked --manifest-path src-tauri/Cargo.toml` for Rust tests on Windows. Run `npm run tauri build -- --bundles nsis` for a setup executable under `src-tauri/target/release/bundle/nsis/`. [Tauri Windows prerequisites](https://v2.tauri.app/start/prerequisites/#windows)
+
+On Linux, install the Tauri Linux prerequisites and run `npm run tauri build -- --bundles appimage`. GitHub Actions builds and smoke-tests the x64 AppImage on Ubuntu 22.04. [Tauri Linux prerequisites](https://v2.tauri.app/start/prerequisites/#linux) · [AppImage packaging](https://v2.tauri.app/distribute/appimage/)
 
 For the browser-only avatar preview, run `npm run dev`. For local MCP clients, launch the installed `lynn-desktop.exe` with `--entertainment-mcp` over stdio. The optional `--chrome-research-port <port>` connects the MCP tab tools to an explicitly enabled local Chrome research session. The desktop chat can use the Windows controls directly. [Development and acceptance checks](docs/development.md)
 

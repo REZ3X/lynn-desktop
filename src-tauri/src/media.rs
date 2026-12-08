@@ -170,6 +170,10 @@ pub fn refers_to_shared_view(prompt: &str) -> bool {
         &["this", "clip"],
         &["this", "scene"],
         &["this", "window"],
+        &["this", "tab"],
+        &["this", "page"],
+        &["my", "browser"],
+        &["in", "the", "browser"],
         &["my", "screen"],
         &["my", "display"],
         &["my", "window"],
@@ -179,9 +183,38 @@ pub fn refers_to_shared_view(prompt: &str) -> bool {
         &["shared", "display"],
         &["am", "i", "watching"],
         &["can", "you", "see"],
+        &["what", "do", "you", "see"],
     ]
     .iter()
     .any(|phrase| contains(phrase))
+}
+
+pub fn refers_to_visual_followup(prompt: &str) -> bool {
+    let prompt = prompt.trim().to_lowercase().replace('’', "'");
+    let prompt = prompt.trim_end_matches(['?', '.', '!']);
+    [
+        "what about now",
+        "how about now",
+        "what do you see now",
+        "can you see it now",
+        "what is this now",
+        "what's this now",
+        "what changed",
+        "what about this",
+        "how about this",
+        "what is this",
+        "what's this",
+        "what is that",
+        "what's that",
+    ]
+    .contains(&prompt)
+        || [
+            "what does it say",
+            "what is it showing",
+            "who is that",
+            "what happens next",
+        ]
+        .contains(&prompt)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -191,13 +224,108 @@ pub enum SharedViewRequest {
     Capture,
 }
 
+#[derive(PartialEq, Eq)]
+pub enum SharingCommand {
+    Start,
+    Stop,
+}
+
+pub fn sharing_command(prompt: &str) -> Option<SharingCommand> {
+    let command = crate::browser_action::chat_command(prompt).to_ascii_lowercase();
+    let command = command
+        .strip_suffix(" please")
+        .map_or(command.as_str(), |text| text.trim_end_matches(','));
+    match command {
+        "turn screen sharing on" | "turn window sharing on" => return Some(SharingCommand::Start),
+        "turn screen sharing off" | "turn window sharing off" => return Some(SharingCommand::Stop),
+        _ => {}
+    }
+    let (verb, source) = [
+        "turn on ",
+        "turn off ",
+        "start ",
+        "stop ",
+        "enable ",
+        "disable ",
+        "share ",
+        "can i share ",
+    ]
+    .into_iter()
+    .find_map(|verb| command.strip_prefix(verb).map(|source| (verb, source)))?;
+    let source = source.trim();
+    let direct_share = matches!(verb, "share " | "can i share ");
+    let matches_source = if direct_share {
+        matches!(
+            source,
+            "my screen"
+                | "my window"
+                | "a window"
+                | "a display"
+                | "a screen"
+                | "my display"
+                | "this window"
+                | "this screen"
+                | "the screen"
+                | "the window"
+        )
+    } else {
+        matches!(
+            source,
+            "sharing"
+                | "screen sharing"
+                | "window sharing"
+                | "display sharing"
+                | "sharing my screen"
+                | "sharing my window"
+                | "sharing my display"
+                | "sharing this window"
+                | "sharing this screen"
+                | "sharing the screen"
+                | "sharing the window"
+        )
+    };
+    matches_source.then_some(if matches!(verb, "turn off " | "stop " | "disable ") {
+        SharingCommand::Stop
+    } else {
+        SharingCommand::Start
+    })
+}
+
+pub fn may_need_shared_view(prompt: &str) -> bool {
+    let prompt = prompt.to_ascii_lowercase();
+    let words = prompt
+        .split(|character: char| !character.is_alphanumeric())
+        .collect::<Vec<_>>();
+    let reference = [
+        "this", "that", "here", "screen", "window", "browser", "tab", "video", "page", "display",
+    ];
+    let question = [
+        "what",
+        "where",
+        "which",
+        "who",
+        "see",
+        "look",
+        "describe",
+        "read",
+        "identify",
+        "click",
+        "explain",
+        "recognize",
+    ];
+    reference.iter().any(|word| words.contains(word))
+        && question.iter().any(|word| words.contains(word))
+}
+
 pub fn shared_view_request(
     prompt: &str,
     explicitly_included: bool,
     has_attachment: bool,
     sharing: bool,
+    local_action: bool,
 ) -> SharedViewRequest {
-    if !explicitly_included && (has_attachment || !refers_to_shared_view(prompt)) {
+    if local_action || (!explicitly_included && (has_attachment || !refers_to_shared_view(prompt)))
+    {
         return SharedViewRequest::None;
     }
     if sharing {
@@ -207,12 +335,17 @@ pub fn shared_view_request(
     }
 }
 
-pub fn add_shared_view(input: &mut [Value], prompt: &str, png: &[u8]) -> Result<(), String> {
+pub fn add_shared_view(
+    input: &mut [Value],
+    prompt: &str,
+    png: &[u8],
+    source: &str,
+) -> Result<(), String> {
     let message = input
         .last_mut()
         .filter(|message| message["role"] == "user" && message["content"] == prompt)
         .ok_or("Lynn couldn’t add the shared view to this message.")?;
-    let context = format!("{prompt}\n\nThe attached image is a current snapshot from the display or window I chose to share. Use it to answer the question. I have not uploaded a video or its audio.");
+    let context = format!("{prompt}\n\nThe attached image is a current snapshot from my {source}. Use this fresh image for the current question and the chat for follow-up context. Lynn and her controls can be masked in a display capture. If I ask about something outside the selected source, explain which source I would need to share. The snapshot has no audio.");
     *message = image_input(&context, &png_url(png));
     Ok(())
 }
@@ -233,10 +366,62 @@ mod tests {
     use super::*;
 
     #[test]
+    fn chat_sharing_commands_are_explicit_and_separate_from_visual_questions() {
+        assert!(sharing_command("Can you turn on screen sharing?") == Some(SharingCommand::Start));
+        assert!(sharing_command("Please stop sharing my window") == Some(SharingCommand::Stop));
+        assert!(sharing_command("Can I share my screen?") == Some(SharingCommand::Start));
+        assert!(sharing_command("Don't stop sharing").is_none());
+        assert!(sharing_command("What is on my screen?").is_none());
+        assert!(may_need_shared_view("Which button do I click here?"));
+        assert!(!may_need_shared_view("What time is it?"));
+    }
+
+    #[test]
+    fn sharing_wording_matrix_requires_a_direct_start_or_stop_request() {
+        for prefix in ["", "please ", "could you ", "can you "] {
+            for subject in [
+                "sharing",
+                "screen sharing",
+                "window sharing",
+                "sharing my screen",
+                "sharing the window",
+            ] {
+                for ending in ["", "?", ", please."] {
+                    for (verb, expected) in [
+                        ("start", SharingCommand::Start),
+                        ("turn on", SharingCommand::Start),
+                        ("enable", SharingCommand::Start),
+                        ("stop", SharingCommand::Stop),
+                        ("turn off", SharingCommand::Stop),
+                        ("disable", SharingCommand::Stop),
+                    ] {
+                        let prompt = format!("{prefix}{verb} {subject}{ending}");
+                        assert!(sharing_command(&prompt) == Some(expected), "{prompt}");
+                    }
+                }
+            }
+        }
+        for prompt in [
+            "I said start sharing",
+            "Don't stop sharing",
+            "What does 'turn on screen sharing' mean?",
+            "You previously said stop sharing",
+            "stop sharingplease",
+        ] {
+            assert!(sharing_command(prompt).is_none(), "{prompt}");
+        }
+    }
+
+    #[test]
     fn only_visual_questions_implicitly_reference_an_active_shared_view() {
         assert!(refers_to_shared_view("so what is this video?"));
         assert!(refers_to_shared_view("What’s on my screen?"));
         assert!(refers_to_shared_view("What am I watching?"));
+        assert!(refers_to_shared_view(
+            "Can you read this browser tab? What do you see?"
+        ));
+        assert!(refers_to_visual_followup("What about now?"));
+        assert!(!refers_to_visual_followup("What do you think of me?"));
         assert!(!refers_to_shared_view("Open this video"));
         assert!(!refers_to_shared_view("What video should I watch?"));
     }
@@ -245,26 +430,39 @@ mod tests {
     fn visual_questions_get_local_guidance_until_a_source_is_shared() {
         use SharedViewRequest::*;
         assert_eq!(
-            shared_view_request("What is this video?", false, false, false),
+            shared_view_request("What is this video?", false, false, false, false),
             Guide
         );
         assert_eq!(
-            shared_view_request("Can you read my window?", false, false, true),
+            shared_view_request("Can you read my window?", false, false, true, false),
             Capture
         );
         assert_eq!(
-            shared_view_request("What is this video?", false, true, false),
+            shared_view_request("What is this video?", false, true, false, false),
             None
         );
         assert_eq!(
-            shared_view_request("What is this video?", false, true, true),
+            shared_view_request("What is this video?", false, true, true, false),
             None
         );
-        assert_eq!(shared_view_request("What else?", true, false, false), Guide);
         assert_eq!(
-            shared_view_request("Open YouTube", false, false, false),
+            shared_view_request("What else?", true, false, false, false),
+            Guide
+        );
+        assert_eq!(
+            shared_view_request("Open YouTube", false, false, false, false),
             None
         );
+        let prompt = "Open YouTube and play a video titled What can you see";
+        assert!(refers_to_shared_view(prompt));
+        assert!(crate::browser_action::chat_video(prompt, false, Option::None).is_some());
+        for active in [false, true] {
+            assert_eq!(
+                shared_view_request(prompt, false, false, active, true),
+                None
+            );
+            assert_eq!(shared_view_request(prompt, true, false, active, true), None);
+        }
     }
 
     #[test]

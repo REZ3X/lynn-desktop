@@ -185,6 +185,15 @@ pub struct SharedFrame {
 }
 
 impl SharedFrame {
+    pub fn source_kind(&self) -> &'static str {
+        match self.session.target.kind {
+            screen_capture::CaptureKind::Window => "selected window (not other apps)",
+            screen_capture::CaptureKind::Display => {
+                "selected display (including apps visible there)"
+            }
+        }
+    }
+
     pub fn can_send(&self, app: &AppHandle) -> bool {
         can_send(app, &self.session, true)
     }
@@ -200,8 +209,8 @@ pub fn active_for_account(app: &AppHandle, account: &str) -> bool {
 }
 
 #[cfg(windows)]
-fn panel_handles(app: &AppHandle) -> [usize; 2] {
-    ["chat", "reply"].map(|label| {
+fn panel_handles(app: &AppHandle) -> [usize; 4] {
+    ["companion", "chat", "reply", "main"].map(|label| {
         app.get_webview_window(label)
             .and_then(|window| window.hwnd().ok())
             .map_or(0, |hwnd| hwnd.0 as usize)
@@ -209,8 +218,8 @@ fn panel_handles(app: &AppHandle) -> [usize; 2] {
 }
 
 #[cfg(not(windows))]
-fn panel_handles(_: &AppHandle) -> [usize; 2] {
-    [0; 2]
+fn panel_handles(_: &AppHandle) -> [usize; 4] {
+    [0; 4]
 }
 
 pub fn capture_for_chat(app: &AppHandle, account: &str) -> Result<SharedFrame, String> {
@@ -222,7 +231,10 @@ pub fn capture_for_chat(app: &AppHandle, account: &str) -> Result<SharedFrame, S
         .filter(|session| session.account == account)
         .ok_or("Choose a display or window under Screen sharing first.")?;
     if !can_send(app, &session, true) {
-        return Err("Screen sharing is paused or the source is unavailable.".into());
+        return Err(match session.target.kind {
+            CaptureKind::Window => "The selected window is unavailable or sharing is paused. Restore the window, turn off Quiet mode, or choose the display to follow changes between apps.",
+            CaptureKind::Display => "The selected display is unavailable or sharing is paused. Turn off Quiet mode or select the display again.",
+        }.into());
     }
     let png = screen_capture::snapshot(&session.target, true, panel_handles(app))?;
     let frame = SharedFrame { png, session };

@@ -46,7 +46,7 @@ mod windows {
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GetForegroundWindow, GetShellWindow, GetWindowDisplayAffinity, GetWindowRect,
-        GetWindowThreadProcessId, IsIconic, IsWindow, WDA_NONE,
+        GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, WDA_NONE,
     };
 
     const REMARK_FRAME_EDGE: usize = 768;
@@ -162,7 +162,7 @@ mod windows {
     pub fn snapshot(
         target: &CaptureSource,
         manual: bool,
-        panels: [usize; 2],
+        panels: [usize; 4],
     ) -> Result<Vec<u8>, String> {
         if !ready(target, manual) {
             return Err("The shared view isn’t available right now.".into());
@@ -193,12 +193,12 @@ mod windows {
 
     struct DisplayRedaction {
         bounds: Rect,
-        panels: [usize; 2],
-        before: [Rect; 2],
+        panels: [usize; 4],
+        before: [Option<Rect>; 4],
     }
 
     impl DisplayRedaction {
-        fn new(monitor: usize, panels: [usize; 2]) -> Result<Self, String> {
+        fn new(monitor: usize, panels: [usize; 4]) -> Result<Self, String> {
             let mut info = MONITORINFO {
                 cbSize: size_of::<MONITORINFO>() as u32,
                 ..Default::default()
@@ -221,6 +221,7 @@ mod windows {
                 .before
                 .into_iter()
                 .zip(panel_rects(self.panels)?)
+                .filter_map(|(before, after)| before.or(after).zip(after.or(before)))
                 .map(|(before, after)| Rect {
                     left: before.left.min(after.left) - self.bounds.left,
                     top: before.top.min(after.top) - self.bounds.top,
@@ -240,15 +241,23 @@ mod windows {
         }
     }
 
-    fn panel_rects(panels: [usize; 2]) -> Result<[Rect; 2], String> {
-        let read = |panel: usize| -> Result<Rect, String> {
+    fn panel_rects(panels: [usize; 4]) -> Result<[Option<Rect>; 4], String> {
+        let mut rectangles = [None; 4];
+        for (index, panel) in panels.into_iter().enumerate() {
             let mut rect = RECT::default();
-            if panel == 0 || unsafe { GetWindowRect(panel as _, &mut rect) } == 0 {
-                return Err("Lynn couldn’t mask the chat panels in this display capture.".into());
+            if panel == 0 {
+                return Err(
+                    "Lynn couldn’t locate her overlay windows for this display capture.".into(),
+                );
             }
-            Ok(to_rect(rect))
-        };
-        Ok([read(panels[0])?, read(panels[1])?])
+            if unsafe { IsWindowVisible(panel as _) } != 0 {
+                if unsafe { GetWindowRect(panel as _, &mut rect) } == 0 {
+                    return Err("Lynn couldn’t mask her overlay in this display capture.".into());
+                }
+                rectangles[index] = Some(to_rect(rect));
+            }
+        }
+        Ok(rectangles)
     }
 
     fn capture<T: TryInto<GraphicsCaptureItemType> + Send + 'static>(
@@ -412,6 +421,6 @@ pub fn ready(_: &CaptureSource, _: bool) -> bool {
     false
 }
 #[cfg(not(windows))]
-pub fn snapshot(_: &CaptureSource, _: bool, _: [usize; 2]) -> Result<Vec<u8>, String> {
+pub fn snapshot(_: &CaptureSource, _: bool, _: [usize; 4]) -> Result<Vec<u8>, String> {
     Err("Window sharing requires Windows.".into())
 }

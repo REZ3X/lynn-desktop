@@ -12,6 +12,7 @@ mod credential_store;
 mod entertainment;
 mod entertainment_mcp;
 mod expression;
+mod gemini;
 mod geometry;
 mod harness;
 mod media;
@@ -62,11 +63,9 @@ fn show_tray_panel(app: AppHandle) -> Result<(), String> {
 
 pub(crate) fn update_tray_connection(app: &AppHandle, connected: bool) {
     if let Some(item) = app.try_state::<ControlsItem>() {
-        let _ = item.0.set_text(if connected {
-            "Chat"
-        } else {
-            "Sign in to ChatGPT"
-        });
+        let _ = item
+            .0
+            .set_text(if connected { "Chat" } else { "Connect AI" });
     }
 }
 
@@ -120,8 +119,8 @@ fn open_preview(app: AppHandle) -> Result<(), String> {
 }
 
 fn show_companion(app: &AppHandle) -> Result<(), String> {
-    if !cfg!(windows) {
-        return Err("The desktop overlay preview requires Windows.".into());
+    if !cfg!(any(windows, target_os = "linux")) {
+        return Err("The desktop overlay requires Windows or Linux.".into());
     }
     let overlay = app
         .get_webview_window("companion")
@@ -157,7 +156,8 @@ fn desktop_geometry(
     companion_center: Option<geometry::ScreenPoint>,
     scan_for_landing: Option<bool>,
 ) -> Option<geometry::DesktopGeometry> {
-    let mut result = geometry::desktop(under_cursor.unwrap_or(false), companion_center)?;
+    let overlay = app.get_webview_window("companion")?;
+    let mut result = platform_geometry(&overlay, under_cursor.unwrap_or(false), companion_center)?;
     if scan_for_landing.unwrap_or(false) {
         let area = if under_cursor.unwrap_or(false) {
             result.work_area
@@ -170,6 +170,44 @@ fn desktop_geometry(
         .get_webview_window("chat")
         .is_some_and(|chat| chat.is_visible().unwrap_or(false));
     Some(result)
+}
+
+fn platform_geometry(
+    overlay: &WebviewWindow,
+    under_cursor: bool,
+    center: Option<geometry::ScreenPoint>,
+) -> Option<geometry::DesktopGeometry> {
+    #[cfg(target_os = "linux")]
+    {
+        let by_point = |x, y| overlay.monitor_from_point(x, y).ok().flatten();
+        let primary = || overlay.primary_monitor().ok().flatten();
+        let current = center
+            .and_then(|point| by_point(f64::from(point.x), f64::from(point.y)))
+            .or_else(|| overlay.current_monitor().ok().flatten())
+            .or_else(primary)?;
+        let work = under_cursor
+            .then(|| {
+                let position = overlay.cursor_position().ok()?;
+                by_point(position.x, position.y)
+            })
+            .flatten()
+            .unwrap_or_else(|| current.clone());
+        let bounds = |monitor: &tauri::Monitor| {
+            let area = monitor.work_area();
+            geometry::Rect {
+                left: area.position.x,
+                top: area.position.y,
+                right: area.position.x + area.size.width as i32,
+                bottom: area.position.y + area.size.height as i32,
+            }
+        };
+        Some(geometry::monitor_desktop(bounds(&work), bounds(&current)))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = overlay;
+        geometry::desktop(under_cursor, center)
+    }
 }
 
 #[tauri::command]
@@ -290,7 +328,7 @@ fn watch_pointer(overlay: WebviewWindow, chat: WebviewWindow, reply: WebviewWind
                 let y = (cursor.y - f64::from(origin.y)) / f64::from(size.height.max(1));
                 // Approximate the model silhouette for the desktop prototype.
                 let hit = GRABBED.load(Ordering::Relaxed)
-                    || ((x - 0.5) / 0.26).powi(2) + ((y - 0.55) / 0.48).powi(2) <= 1.0;
+                    || ((x - 0.5) / 0.39).powi(2) + ((y - 0.51) / 0.50).powi(2) <= 1.0;
                 if previous != Some(hit) && overlay.set_ignore_cursor_events(!hit).is_ok() {
                     previous = Some(hit);
                 }
@@ -323,7 +361,7 @@ fn main() {
         return;
     }
     let builder = tauri::Builder::default();
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
         let _ = show_tray_panel(app.clone());
     }));
@@ -350,6 +388,9 @@ fn main() {
             overlay_preferences,
             connection::preview_status,
             connection::preview_connect,
+            connection::gemini_connect,
+            connection::gemini_disconnect,
+            connection::select_provider,
             connection::chat_history,
             connection::chat_memory,
             connection::chat_reply,
@@ -371,8 +412,7 @@ fn main() {
             if let Ok(mut state) = app.state::<Mutex<CompanionPreferences>>().lock() {
                 *state = preferences;
             }
-            let controls =
-                MenuItem::with_id(app, "controls", "Sign in to ChatGPT", true, None::<&str>)?;
+            let controls = MenuItem::with_id(app, "controls", "Connect AI", true, None::<&str>)?;
             let pause = CheckMenuItem::with_id(
                 app,
                 "pause",
@@ -408,16 +448,19 @@ fn main() {
             let overlay = app
                 .get_webview_window("companion")
                 .expect("companion window is configured");
-            overlay.set_ignore_cursor_events(true)?;
+            if cfg!(windows) {
+                overlay.set_ignore_cursor_events(true)?;
+            }
             let chat = app
                 .get_webview_window("chat")
                 .expect("chat window is configured");
             let reply = app
                 .get_webview_window("reply")
                 .expect("reply window is configured");
-            if let (Some(desktop), Ok(size)) =
-                (geometry::desktop(false, None), overlay.outer_size())
-            {
+            if let (Some(desktop), Ok(size)) = (
+                platform_geometry(&overlay, false, None),
+                overlay.outer_size(),
+            ) {
                 let area = desktop.work_area;
                 let x =
                     area.left + ((area.width() - size.width as i32).max(0) as f64 * 0.71) as i32;
@@ -475,8 +518,8 @@ fn main() {
             }
             tray.build(app)?;
             let handle = app.handle();
-            let should_show_companion =
-                cfg!(windows) && data.as_deref().is_some_and(connection::has_local_session);
+            let should_show_companion = cfg!(any(windows, target_os = "linux"))
+                && data.as_deref().is_some_and(connection::has_local_session);
             connection::set_chat_enabled(handle, should_show_companion);
             if !should_show_companion || open_preview(handle.clone()).is_err() {
                 let _ = show_controls(handle.clone());
