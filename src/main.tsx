@@ -269,7 +269,7 @@ function Controls({ surface }: { surface: 'setup' | 'chat' | 'preview' }) {
         const result = await invoke<ConnectionStatus>('preview_connect');
         setConnection(result);
         if (isChat) setTurns(result.connected ? await invoke<Turn[]>('chat_history') : []);
-        setStatus(result.chatgpt ? 'ChatGPT plan access granted.' : 'ChatGPT hasn’t granted plan access. Use an eligible Plus or Pro account and allow plan usage.');
+        setStatus(result.chatgpt ? 'ChatGPT plan access granted.' : 'ChatGPT hasn’t granted Lynn plan access. Reconnect with an eligible Plus or Pro account and allow plan usage, or connect Gemini.');
         if (result.chatgpt) {
           if (isChat) {
             focusRequested.current = true;
@@ -394,7 +394,7 @@ function Controls({ surface }: { surface: 'setup' | 'chat' | 'preview' }) {
       </section>
       <section className="connection-panel" aria-labelledby="gemini-heading">
         <h2 id="gemini-heading" className="mb-2 text-sm font-semibold">Gemini connection</h2>
-        <p className="mb-3 text-sm">{connection?.gemini ? 'Gemini Flash-Lite connected.' : 'Use a Gemini API key from Google AI Studio.'}</p>
+        <p className="mb-3 text-sm">{connection?.gemini ? 'Gemini Flash-Lite connected.' : 'Create an authorization key in Google AI Studio and paste it here. Standard keys with Gemini API restrictions also work while Google accepts them.'}</p>
         {addingGemini ? <form onSubmit={event => {
           event.preventDefault();
           const data = new FormData(event.currentTarget);
@@ -404,7 +404,7 @@ function Controls({ surface }: { surface: 'setup' | 'chat' | 'preview' }) {
           <label className="block text-sm" htmlFor="gemini-key">Gemini API key</label>
           <input className="provider-key" id="gemini-key" name="gemini-key" type="password" required
             autoComplete="off" spellCheck={false} disabled={pending} aria-describedby="gemini-data-use" />
-          <p id="gemini-data-use" className="my-2 text-xs">Google may use unpaid API requests to improve its products. Keep private messages, files, and screen content out of the unpaid tier.</p>
+          <p id="gemini-data-use" className="my-2 text-xs">Google may use unpaid API inputs to improve its products. Keep sensitive content out of the unpaid tier.</p>
           <div className="flex flex-wrap gap-2">
             <button className="primary" disabled={pending}>Connect Gemini</button>
             <button className="quiet-button" type="button" disabled={pending} onClick={() => setAddingGemini(false)}>Cancel</button>

@@ -18,7 +18,9 @@ Use the documented open-source Sign in with ChatGPT flow. Open the system browse
 
 Stream from the documented Responses API with `store: false` and `stream: true` on the HTTP path. Assemble the necessary conversation context from local data. Use model discovery and handle eligible plans, denied permission, revocation, expired sessions, usage limits and transient outages separately. Retry only recoverable operations. Keep routine movement and attention cues local. Any future background inference requires its own express opt-in. [Preview limitations](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations) · [Error handling](https://developers.openai.com/siwc/token-sharing-open-source/errors-and-recovery) · [SIWC terms](https://openai.com/policies/sign-in-with-chatgpt-terms/)
 
-Gemini uses a user-supplied key and Gemini Flash-Lite for streaming, supported media and typed entertainment calls. Store its key separately from the ChatGPT session using Windows DPAPI or Linux Secret Service. Switching providers stops screen sharing and invalidates any outstanding entertainment choices. [Gemini function calling](https://ai.google.dev/gemini-api/docs/function-calling)
+Gemini uses a user-supplied key and Gemini Flash-Lite for streaming, supported media and typed entertainment calls. Validate the key with a model metadata request before saving it. Pass the key as supplied so both Gemini authorization keys and supported standard keys work. Store it separately from the ChatGPT session using Windows DPAPI or Linux Secret Service. Switching providers stops screen sharing and invalidates any outstanding entertainment choices. [Gemini API keys](https://ai.google.dev/gemini-api/docs/api-key) · [Gemini function calling](https://ai.google.dev/gemini-api/docs/function-calling)
+
+When a provider reports exhausted usage on a chat request, save a local reply that points the user to the provider’s usage settings. Text and attachments use the same recovery path. If an entertainment action already ran, keep its confirmed outcome in the reply. Other failures keep their own recovery messages.
 
 ## Local data
 

@@ -10,6 +10,7 @@ use zeroize::Zeroize;
 use crate::credential_store::CredentialStore;
 use crate::expression::{Expression, ReplyPrefix};
 use crate::harness::{Action, Scope};
+use crate::response_stream::{usage_notice, GEMINI_USAGE_LIMIT};
 
 pub const MODEL: &str = "gemini-3.1-flash-lite";
 const API: &str = "https://generativelanguage.googleapis.com/v1beta/models";
@@ -41,31 +42,48 @@ fn client() -> Result<Client, String> {
 }
 
 fn check(response: Response) -> Result<Response, String> {
-    match response.status().as_u16() {
-        200..=299 => Ok(response),
-        401 | 403 => {
-            Err("Gemini rejected the API key. Check its access in Google AI Studio.".into())
-        }
-        429 => Err(
-            "The Gemini API quota was reached. Try again later or review your API limits.".into(),
-        ),
-        400 => {
-            Err("Gemini rejected the request. Check the key, model access, or attachment.".into())
-        }
-        _ => Err("Gemini could not complete the request. Try again later.".into()),
+    let status = response.status();
+    if status.is_success() {
+        return Ok(response);
+    }
+    let body: Value = response.json().unwrap_or_default();
+    Err(api_error(status.as_u16(), &body["error"]).into())
+}
+
+fn api_error(status: u16, error: &Value) -> &'static str {
+    let reasons = error["details"].as_array().into_iter().flatten();
+    if status == 429 || error["code"] == 429 || error["status"] == "RESOURCE_EXHAUSTED" {
+        return GEMINI_USAGE_LIMIT;
+    }
+    if status == 401
+        || reasons.clone().any(|detail| {
+            matches!(
+                detail["reason"].as_str(),
+                Some("API_KEY_INVALID" | "API_KEY_EXPIRED")
+            )
+        })
+    {
+        return "Gemini couldn’t accept this key. Create an authorization key in Google AI Studio and try again.";
+    }
+    match status {
+        403 => "This key or project lacks Gemini API access. Check the project and key permissions in Google AI Studio.",
+        404 => "The Gemini model Lynn uses is unavailable to this project. Check model access in Google AI Studio.",
+        400 => "Gemini rejected this request. Check the project’s eligibility or try a different attachment.",
+        _ => "Gemini could not complete the request. Try again later.",
     }
 }
 
 pub fn validate_key(key: &str) -> Result<(), String> {
-    if !(20..=240).contains(&key.len())
-        || !key
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
-    {
-        return Err("Paste a valid Gemini API key from Google AI Studio.".into());
+    validate_key_at(key, API)
+}
+
+fn validate_key_at(key: &str, endpoint: &str) -> Result<(), String> {
+    // Key formats are owned by Google, including the dot in authorization keys.
+    if key.is_empty() || !key.bytes().all(|byte| byte.is_ascii_graphic()) {
+        return Err("Paste the Gemini API key from Google AI Studio without spaces.".into());
     }
     let response = client()?
-        .get(format!("{API}/{MODEL}"))
+        .get(format!("{endpoint}/{MODEL}"))
         .header("x-goog-api-key", key)
         .send()
         .map_err(|_| "Could not reach Gemini. Check your connection.")?;
@@ -178,7 +196,10 @@ fn parse_stream(
         };
         let event: Value =
             serde_json::from_str(data.trim()).map_err(|_| "Gemini sent an unreadable reply.")?;
-        if event.get("error").is_some() || event["promptFeedback"]["blockReason"].is_string() {
+        if let Some(error) = event.get("error") {
+            return Err(api_error(error["code"].as_u64().unwrap_or_default() as u16, error).into());
+        }
+        if event["promptFeedback"]["blockReason"].is_string() {
             return Err("Gemini could not answer this message.".into());
         }
         let candidate = &event["candidates"][0];
@@ -271,7 +292,12 @@ pub fn reply(
                     Ok(())
                 })
             });
-        if generated.is_err() || follow_up.trim().is_empty() {
+        if let Err(error) = generated {
+            follow_up = match usage_notice(&error) {
+                Some(notice) => format!("{result}\n\n{notice}"),
+                None => result,
+            };
+        } else if follow_up.trim().is_empty() {
             follow_up = result;
         }
         let _ = delta(follow_up.clone());
@@ -315,6 +341,53 @@ pub fn comment(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pairing_sends_both_key_formats_as_gemini_api_headers() {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}", server.server_addr());
+        let keys = ["AIzaMock_standard-key", "AQ.mock_authorization-key.ab-123="];
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for key in keys {
+                    let request = server
+                        .recv_timeout(Duration::from_secs(3))
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(request.method(), &tiny_http::Method::Get);
+                    assert_eq!(request.url(), format!("/{MODEL}"));
+                    let header = request
+                        .headers()
+                        .iter()
+                        .find(|header| header.field.equiv("x-goog-api-key"))
+                        .unwrap();
+                    assert_eq!(header.value.as_str(), key);
+                    request
+                        .respond(tiny_http::Response::from_string("{}"))
+                        .unwrap();
+                }
+            });
+            for key in keys {
+                validate_key_at(key, &endpoint).unwrap();
+            }
+        });
+        assert!(validate_key_at("fake\r\nkey", &endpoint).is_err());
+    }
+
+    #[test]
+    fn separates_quota_from_invalid_keys_permissions_and_model_errors() {
+        let invalid_key =
+            json!({"status":"INVALID_ARGUMENT","details":[{"reason":"API_KEY_INVALID"}]});
+        assert!(api_error(400, &invalid_key).contains("couldn’t accept this key"));
+        assert!(api_error(403, &Value::Null).contains("lacks Gemini API access"));
+        assert!(api_error(404, &Value::Null).contains("model Lynn uses"));
+        assert!(usage_notice(api_error(429, &Value::Null)).is_some());
+        assert!(usage_notice(api_error(503, &Value::Null)).is_none());
+        let stream = b"data: {\"error\":{\"status\":\"RESOURCE_EXHAUSTED\"}}\n\n";
+        let error = parse_stream(&stream[..], &|| true, |_| Ok(())).unwrap_err();
+        assert_eq!(error, GEMINI_USAGE_LIMIT);
+        assert!(usage_notice(&error).unwrap().contains("Google AI Studio"));
+    }
 
     #[test]
     fn translates_multimodal_input_and_history_for_gemini() {

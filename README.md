@@ -10,7 +10,9 @@ Download the Windows x64 setup from Releases and run it. Setup installs for the 
 
 Choose **Preview Lynn on desktop** to see her move and react to your taps without an account. The signed-out avatar stays quiet and its drawer stays closed. Use the tray menu’s **Connect AI** item to reopen the wizard.
 
-Choose an eligible ChatGPT Plus or Pro account or a Gemini API key from Google AI Studio. Add a second connection and switch between them under **Options → Active AI**. Each connection has its own local chat and saved note. Gemini uses the quota and billing tied to your key. Google may use unpaid API inputs to improve its products. [OpenAI sign-in eligibility](https://developers.openai.com/siwc/quickstart) · [Gemini API terms](https://ai.google.dev/gemini-api/terms)
+Choose an eligible ChatGPT Plus or Pro account, or create a Gemini authorization key in Google AI Studio. Gemini can also use standard keys restricted to the Gemini API while Google accepts them. Add a second connection and switch under **Options → Active AI**. Each connection has its own local chat and saved note.
+
+If you hit the active provider’s usage limit while sending a message or attachment, Lynn explains it in chat. Gemini uses the quota and billing tied to your key. Google may use unpaid API inputs to improve its products. [OpenAI sign-in eligibility](https://developers.openai.com/siwc/quickstart) · [Gemini API keys](https://ai.google.dev/gemini-api/docs/api-key) · [Gemini API terms](https://ai.google.dev/gemini-api/terms)
 
 The Linux x64 AppImage preview needs an X11-capable desktop with standard OpenGL, EGL and Wayland client libraries. Mark it executable and run it. If FUSE is unavailable, run the AppImage with `--appimage-extract-and-run`. Install `libsecret-tools` and use a desktop with an unlocked Secret Service keyring to save AI credentials. Windows provides native window perching, media controls, and live screen sharing.
 

@@ -245,12 +245,25 @@ pub fn finish_tool_turn(
     input.extend(output);
     input.push(json!({"type":"function_call_output", "call_id":id, "output":result}));
     let mut prefix = ReplyPrefix::default();
-    let mut answer = follow_up(&input).ok().map(|answer| prefix.read(&answer));
-    if answer.as_ref().is_none_or(|text| text.trim().is_empty()) {
+    let answer = match follow_up(&input) {
+        Ok(answer) => {
+            let text = prefix.read(&answer);
+            if text.trim().is_empty() {
+                result
+            } else {
+                text
+            }
+        }
         // The effect already ran. A dropped follow-up should still save the local result.
-        answer = Some(result);
-    }
-    Ok(answer.map(|answer| (answer, performed_expression.unwrap_or(prefix.expression))))
+        Err(error) => match crate::response_stream::usage_notice(&error) {
+            Some(notice) => format!("{result}\n\n{notice}"),
+            None => result,
+        },
+    };
+    Ok(Some((
+        answer,
+        performed_expression.unwrap_or(prefix.expression),
+    )))
 }
 
 pub enum Action {

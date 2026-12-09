@@ -24,12 +24,15 @@ use crate::expression::{Expression, ReplyPrefix};
 use crate::gemini;
 use crate::harness::{self, Action, Scope};
 use crate::media::SharingCommand;
-use crate::response_stream::read_response;
+use crate::response_stream::{
+    chatgpt_usage_limit, read_response, usage_notice, CHATGPT_USAGE_LIMIT,
+};
 
 const ISSUER: &str = "https://auth.openai.com";
 const RESOURCE: &str = "https://api.openai.com/v1";
 const PLAN_SCOPE: &str = "chatgpt.tokens.use.direct";
 const CALLBACK_PATH: &str = "/auth/callback";
+const PLAN_UNAVAILABLE: &str = "Your ChatGPT plan doesn’t support Lynn. Try an eligible Plus or Pro account, or connect Gemini.";
 
 static CHAT_ENABLED: AtomicBool = AtomicBool::new(false);
 static PROVIDER_REVISION: AtomicU64 = AtomicU64::new(0);
@@ -156,15 +159,19 @@ struct Callback {
     state: String,
     code: Option<String>,
     error: Option<String>,
+    error_description: Option<String>,
     client_id: Option<String>,
 }
 
 #[derive(Deserialize)]
 struct Tokens {
     id_token: String,
+    #[serde(default)]
     access_token: String,
     refresh_token: Option<String>,
+    #[serde(default)]
     expires_in: u64,
+    #[serde(default)]
     scope: String,
 }
 
@@ -238,7 +245,12 @@ fn wait_for_callback(
             }
             continue;
         };
-        let outcome = match (callback.error, callback.code, callback.client_id) {
+        let outcome = match (callback.error.as_deref(), callback.code, callback.client_id) {
+            (Some(error), _, _)
+                if plan_ineligible(Some(error), callback.error_description.as_deref()) =>
+            {
+                Err(PLAN_UNAVAILABLE)
+            }
             (Some(error), _, _) if error == "access_denied" => {
                 Err("ChatGPT plan access was declined.")
             }
@@ -270,6 +282,38 @@ fn resolve_client_id(
         (None, Some(registered)) => Ok(registered.to_owned()),
         (_, Some(_)) => Err("OpenAI returned a different ChatGPT registration."),
         _ => Err("OpenAI returned an incomplete registration."),
+    }
+}
+
+fn plan_ineligible(code: Option<&str>, description: Option<&str>) -> bool {
+    if code == Some("subscription_sharing_user_not_eligible") {
+        return true;
+    }
+    // Some OAuth responses put eligibility details in the error description.
+    description.is_some_and(|description| {
+        let description = description.to_ascii_lowercase();
+        (description.contains("chatgpt plan") || description.contains("subscription sharing"))
+            && (description.contains("not eligible")
+                || description.contains("not supported")
+                || description.contains("does not support")
+                || description.contains("doesn't support"))
+    })
+}
+
+fn token_exchange_error(body: &Value) -> &'static str {
+    let code = body["error"]
+        .as_str()
+        .or_else(|| body["error"]["code"].as_str());
+    let description = body["error_description"]
+        .as_str()
+        .or_else(|| body["error"]["message"].as_str())
+        .or_else(|| body["detail"].as_str());
+    if plan_ineligible(code, description) {
+        PLAN_UNAVAILABLE
+    } else if code == Some("access_denied") {
+        "ChatGPT plan access was declined."
+    } else {
+        "Couldn’t finish signing in to ChatGPT. Try again from Lynn."
     }
 }
 
@@ -360,7 +404,7 @@ fn sign_in(data_dir: &Path, previous: Option<&Profile>) -> Result<Profile, Strin
         previous.map(|profile| profile.client_id.as_str()),
     )?;
     let http = client()?;
-    let tokens: Tokens = http
+    let response = http
         .post(format!("{ISSUER}/api/accounts/oauth/token"))
         .form(&[
             ("grant_type", "authorization_code"),
@@ -371,9 +415,13 @@ fn sign_in(data_dir: &Path, previous: Option<&Profile>) -> Result<Profile, Strin
             ("resource", RESOURCE),
         ])
         .send()
-        .and_then(Response::error_for_status)
-        .and_then(Response::json)
-        .map_err(|_| "Could not finish the OpenAI token exchange.")?;
+        .map_err(|_| "Could not reach OpenAI. Check your connection and try again.")?;
+    if !response.status().is_success() {
+        return Err(token_exchange_error(&response.json().unwrap_or_default()).into());
+    }
+    let tokens: Tokens = response
+        .json()
+        .map_err(|_| "OpenAI returned an incomplete sign-in response. Try signing in again.")?;
     let identity = validate_identity(&http, &tokens.id_token, &client_id, &nonce)?;
     if previous.is_some_and(|profile| profile.subject != identity.sub) {
         return Err("Select the original ChatGPT account to reconnect Lynn.".into());
@@ -569,14 +617,30 @@ fn revoke_session(profile: &Profile) -> Option<()> {
 }
 
 fn require_status(response: Response) -> Result<Response, String> {
-    match response.status().as_u16() {
-        200..=299 => Ok(response),
+    let status = response.status();
+    if status.is_success() {
+        return Ok(response);
+    }
+    let body: Value = response.json().unwrap_or_default();
+    let code = body["error"]["code"]
+        .as_str()
+        .or_else(|| body["error"].as_str());
+    if plan_ineligible(code, None) {
+        return Err(PLAN_UNAVAILABLE.into());
+    }
+    if chatgpt_usage_limit(code) {
+        return Err(CHATGPT_USAGE_LIMIT.into());
+    }
+    match status.as_u16() {
         401 => Err(
             "OpenAI could not verify this connection. Try again or reconnect from Lynn’s settings."
                 .into(),
         ),
-        403 => Err("This account or workspace cannot use ChatGPT plan requests from Lynn.".into()),
-        429 => Err("The ChatGPT plan usage limit was reached.".into()),
+        403 => Err(
+            "OpenAI blocked this connection. Check your ChatGPT account or workspace permissions."
+                .into(),
+        ),
+        429 => Err("ChatGPT is receiving too many requests. Please try again shortly.".into()),
         _ => Err("OpenAI could not complete the connection check.".into()),
     }
 }
@@ -1423,16 +1487,19 @@ pub async fn chat_reply(
                 }
                 execute_action(action, &chat, id, &window)
             };
-            if selected_gemini(profile.as_ref(), gemini.as_ref()) {
+            let generated = if selected_gemini(profile.as_ref(), gemini.as_ref()) {
                 gemini::reply(&gemini.as_ref().ok_or("Connect Gemini first.")?.key,
                     CHAT_INSTRUCTIONS, &input, scope, &prompt, allowed,
-                    |message| delta.send(message).map_err(|_| "The chat window closed during the reply.".into()), execute)?
+                    |message| delta.send(message).map_err(|_| "The chat window closed during the reply.".into()), execute)
             } else {
                 let profile = profile.as_mut().ok_or("Connect your ChatGPT account first.")?;
                 ensure_current_session(window.app_handle(), &store, profile)?;
                 let session = profile.session.as_ref().ok_or("Connect your ChatGPT account first.")?;
-                stream_reply(session, input, uses_vision, scope, &prompt, delta, &allowed, execute)?
-            }
+                stream_reply(session, input, uses_vision, scope, &prompt, delta, &allowed, execute)
+            };
+            generated.or_else(|error| {
+                usage_notice(&error).map(|notice| (notice.into(), Expression::Neutral)).ok_or(error)
+            })?
         };
         if follow_up.is_some() {
             chat.finish_with_follow_up(id, &reply, follow_up).map_err(conversation_error)?;
@@ -1487,4 +1554,72 @@ pub async fn preview_disconnect(window: WebviewWindow) -> Result<bool, String> {
     })
     .await
     .map_err(|_| "Could not disconnect Lynn from ChatGPT.")?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sign_in_reports_ineligible_plans_without_mislabeling_other_failures() {
+        for body in [
+            json!({"error":"subscription_sharing_user_not_eligible"}),
+            json!({"error":{"code":"subscription_sharing_user_not_eligible"}}),
+            json!({"error":"access_denied","error_description":"This account is not eligible to use its ChatGPT plan."}),
+        ] {
+            assert_eq!(token_exchange_error(&body), PLAN_UNAVAILABLE);
+        }
+        assert_eq!(
+            token_exchange_error(&json!({"error":"access_denied"})),
+            "ChatGPT plan access was declined."
+        );
+        let invalid_grant =
+            json!({"error":"invalid_grant","error_description":"The authorization code expired."});
+        assert_ne!(token_exchange_error(&invalid_grant), PLAN_UNAVAILABLE);
+        assert_ne!(token_exchange_error(&Value::Null), PLAN_UNAVAILABLE);
+    }
+
+    #[test]
+    fn an_identity_only_token_response_has_no_plan_permission() {
+        let tokens: Tokens = serde_json::from_value(json!({"id_token":"signed-identity"})).unwrap();
+        assert_eq!(tokens.id_token, "signed-identity");
+        assert!(!has_plan_permission(&tokens.scope));
+        assert!(tokens.refresh_token.is_none());
+        assert!(tokens.access_token.is_empty());
+    }
+
+    #[test]
+    fn chatgpt_http_usage_limit_is_distinct_from_a_temporary_rate_limit() {
+        let server = Server::http("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}", server.server_addr());
+        let cases = [
+            (
+                "subscription_sharing_usage_limit_exceeded",
+                CHATGPT_USAGE_LIMIT,
+            ),
+            (
+                "rate_limit_exceeded",
+                "ChatGPT is receiving too many requests. Please try again shortly.",
+            ),
+        ];
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for (code, _) in cases {
+                    let request = server
+                        .recv_timeout(Duration::from_secs(3))
+                        .unwrap()
+                        .unwrap();
+                    let body = json!({"error":{"code":code}});
+                    let response =
+                        tiny_http::Response::from_string(body.to_string()).with_status_code(429);
+                    request.respond(response).unwrap();
+                }
+            });
+            let http = client().unwrap();
+            for (_, expected) in cases {
+                let response = http.get(&endpoint).send().unwrap();
+                assert_eq!(require_status(response).unwrap_err(), expected);
+            }
+        });
+    }
 }
