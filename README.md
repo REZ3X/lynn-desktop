@@ -23,6 +23,10 @@ The Linux x64 AppImage preview needs an X11-capable desktop with standard OpenGL
 
 Chat and saved notes live on your device. The selected provider processes recent text context and the attachments you send. Windows display snapshots sent to the AI mask Lynn and her visible controls. Ordinary screenshots can still show them. Lynn keeps sharing snapshots out of local chat storage. [Data and tools](docs/architecture.md)
 
+## Report a problem or ask a question
+
+Lynn is an open-source research project. The maintainers handle development, and the project is keeping pull requests to invited collaborators for now. Bug reports, questions, and feedback are welcome. [Report a bug](https://github.com/REZ3X/lynn-desktop/issues/new/choose) · [Discussions](https://github.com/REZ3X/lynn-desktop/discussions) · [Contribution policy](CONTRIBUTING.md)
+
 ## Build from source
 
 On Windows, install Node.js 24, Rust, the MSVC C++ build tools, and WebView2. Run:

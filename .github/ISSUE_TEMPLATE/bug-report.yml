@@ -1,0 +1,56 @@
+name: Report a bug
+description: Tell the maintainers what happened while using Lynn.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Describe what you saw and how to reproduce it. The maintainers will investigate.
+        This report is public. Remove API keys, account details, and private chat or screen content before posting.
+  - type: input
+    id: version
+    attributes:
+      label: Lynn version
+      placeholder: "0.1.21"
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Operating system and version
+      placeholder: "Windows 11 24H2 or Ubuntu 24.04 with X11"
+    validations:
+      required: true
+  - type: dropdown
+    id: provider
+    attributes:
+      label: AI provider, if relevant
+      options:
+        - ChatGPT
+        - Gemini
+        - Signed-out preview
+        - Unrelated to AI
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: List the actions you took, including the chat wording if it matters.
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened?
+      description: Include the error message or describe what Lynn did.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Screenshots or logs
+      description: Optional. Attach only relevant excerpts with private information removed.
