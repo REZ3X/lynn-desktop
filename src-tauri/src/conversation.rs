@@ -13,6 +13,7 @@ pub const MAX_MEMORY_BYTES: usize = 1200;
 
 #[derive(Serialize)]
 pub struct TurnChoice {
+    pub cancelable: bool,
     pub question: String,
     pub options: Vec<String>,
 }
@@ -269,6 +270,14 @@ impl<'a> Conversation<'a> {
             AND id = ?2 AND reply IS NULL AND id = (SELECT MAX(id) FROM conversation_turns WHERE account = ?1 AND prompt <> ''))", params![self.account, id], |row| row.get(0))
     }
 
+    pub fn is_latest_user_turn(&self, id: i64) -> rusqlite::Result<bool> {
+        self.db.query_row(
+            "SELECT COALESCE(MAX(id) = ?2, 0) FROM conversation_turns WHERE account = ?1 AND prompt <> ''",
+            params![self.account, id],
+            |row| row.get(0),
+        )
+    }
+
     pub fn prompt(&self, id: i64) -> rusqlite::Result<String> {
         self.db.query_row(
             "SELECT prompt FROM conversation_turns WHERE account = ?1 AND id = ?2",
@@ -285,22 +294,36 @@ impl<'a> Conversation<'a> {
     ) -> rusqlite::Result<String> {
         // Claim the turn before invoking the OS. A retry after a closed app cannot open another tab.
         if self.claim_browser_action(id)? {
-            let mut handed_off = false;
-            let reply = action.outcome(|url| {
-                let result = opener(url);
-                handed_off = result.is_ok();
-                result
-            });
-            if let Some(video) = action.video_id().filter(|_| handed_off) {
-                self.db.execute(
-                    "INSERT INTO conversation_youtube_videos (turn_id, video_id) VALUES (?1, ?2)",
-                    params![id, video],
-                )?;
-            }
-            Ok(reply)
+            self.open_claimed_browser(id, action, opener)
         } else {
             Ok("This browser request was already attempted. Send it again if you want me to reopen it.".into())
         }
+    }
+
+    pub fn open_claimed_browser(
+        &self,
+        id: i64,
+        action: BrowserAction,
+        opener: impl FnOnce(&str) -> std::io::Result<()>,
+    ) -> rusqlite::Result<String> {
+        let mut handed_off = false;
+        let reply = action.outcome(|url| {
+            let result = opener(url);
+            handed_off = result.is_ok();
+            result
+        });
+        if let Some(video) = action.video_id().filter(|_| handed_off) {
+            self.remember_browser_video(id, &video)?;
+        }
+        Ok(reply)
+    }
+
+    pub fn remember_browser_video(&self, id: i64, video: &str) -> rusqlite::Result<()> {
+        self.db.execute(
+            "INSERT INTO conversation_youtube_videos (turn_id, video_id) VALUES (?1, ?2)",
+            params![id, video],
+        )?;
+        Ok(())
     }
 
     pub fn last_youtube_video(&self) -> rusqlite::Result<Option<String>> {

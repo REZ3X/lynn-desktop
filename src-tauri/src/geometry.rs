@@ -439,6 +439,13 @@ pub fn capture_overlay_active() -> bool {
 
 #[cfg(windows)]
 pub(crate) fn process_image(process: u32) -> Option<String> {
+    let path = process_path(process)?;
+    Some(path.file_name()?.to_string_lossy().to_ascii_lowercase())
+}
+
+#[cfg(windows)]
+pub(crate) fn process_path(process: u32) -> Option<std::path::PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Threading::{
         OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
@@ -460,14 +467,7 @@ pub(crate) fn process_image(process: u32) -> Option<String> {
         CloseHandle(handle);
         result != 0
     };
-    found.then(|| {
-        let executable = String::from_utf16_lossy(&path[..length as usize]);
-        executable
-            .rsplit(['\\', '/'])
-            .next()
-            .unwrap_or_default()
-            .to_ascii_lowercase()
-    })
+    found.then(|| std::ffi::OsString::from_wide(&path[..length as usize]).into())
 }
 
 #[cfg(not(windows))]

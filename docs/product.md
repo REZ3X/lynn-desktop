@@ -14,7 +14,7 @@ Lynn is a separate product from Farra, with her own character, identity and loca
 ## Startup and daily use
 
 1. On first launch, the wizard shows ChatGPT plan eligibility and offers **Continue with ChatGPT** or a signed-out desktop preview. Preview shows movement and tap reactions. It leaves chat and proactive remarks disabled until an eligible account grants plan usage.
-2. On return with a usable saved session, show Lynn directly. If a previously connected installation is offline or reaches a usage limit, keep her local movement available and show the chat state in the pop-up. A revoked session or missing permission gets a reconnect path.
+2. On return with a usable saved session, show Lynn directly. Keep movement and local chat history available offline. If a send fails while the desktop reports it is offline, show the notice beside the saved message with Retry. A shared-view request needs a fresh capture. Signing in needs internet access, and signed-out preview stays available.
 3. Click Lynn to open the existing conversation beside her. Right-click her to open Options, including **Find another spot**. Lynn stops roaming while the chat is open. Escape closes chat while an in-progress reply continues. A short reply or excerpt can appear beside her when chat is closed. Keep the current application focused until the user deliberately opens chat.
 4. **Quiet mode** suppresses unsolicited bubbles and attention-seeking motion. The user can still open chat, and the tray stays available when Lynn is hidden or clicks pass through her.
 

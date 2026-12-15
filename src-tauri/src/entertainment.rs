@@ -1,6 +1,8 @@
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use crate::browser_action::BrowserAction;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Operation {
     NowPlaying,
@@ -363,16 +365,44 @@ impl Choice {
 }
 
 #[derive(Default)]
-pub struct PendingChoice(Mutex<Option<(String, Instant, Choice)>>);
+pub struct PendingChoice(Mutex<Option<(String, Instant, Pending)>>);
+
+#[derive(Clone)]
+pub enum ProposedAction {
+    Entertainment(Request),
+    Browser(BrowserAction),
+    Native(crate::native_app_driver::ApprovedAction),
+}
+
+#[derive(Clone)]
+pub struct Confirmation {
+    pub source_turn: i64,
+    pub label: String,
+    pub action: ProposedAction,
+}
+
+#[derive(Clone)]
+enum Pending {
+    Choice(Choice),
+    Confirmation(Confirmation),
+}
 
 impl PendingChoice {
     pub fn set(&self, account: &str, choice: Option<Choice>) {
+        self.replace(account, choice.map(Pending::Choice));
+    }
+
+    pub fn offer(&self, account: &str, confirmation: Confirmation) {
+        self.replace(account, Some(Pending::Confirmation(confirmation)));
+    }
+
+    fn replace(&self, account: &str, value: Option<Pending>) {
         if let Ok(mut pending) = self.0.lock() {
-            *pending = choice.map(|choice| (account.into(), Instant::now(), choice));
+            *pending = value.map(|value| (account.into(), Instant::now(), value));
         }
     }
 
-    pub fn get(&self, account: &str) -> Option<Choice> {
+    fn active(&self, account: &str) -> Option<Pending> {
         self.0
             .lock()
             .ok()?
@@ -383,6 +413,36 @@ impl PendingChoice {
             .map(|(_, _, choice)| choice.clone())
     }
 
+    pub fn get(&self, account: &str) -> Option<Choice> {
+        match self.active(account)? {
+            Pending::Choice(choice) => Some(choice),
+            Pending::Confirmation(_) => None,
+        }
+    }
+
+    pub fn confirmation(&self, account: &str) -> Option<Confirmation> {
+        match self.active(account)? {
+            Pending::Confirmation(confirmation) => Some(confirmation),
+            Pending::Choice(_) => None,
+        }
+    }
+
+    pub fn take_confirmation(&self, account: &str, source_turn: i64) -> Option<Confirmation> {
+        let mut pending = self.0.lock().ok()?;
+        let (owner, when, Pending::Confirmation(confirmation)) = pending.as_ref()? else {
+            return None;
+        };
+        if owner != account
+            || when.elapsed() >= Duration::from_secs(120)
+            || confirmation.source_turn != source_turn
+        {
+            return None;
+        }
+        let confirmation = confirmation.clone();
+        pending.take();
+        Some(confirmation)
+    }
+
     pub fn take_candidate(
         &self,
         account: &str,
@@ -390,7 +450,9 @@ impl PendingChoice {
         index: usize,
     ) -> Option<(Request, Target)> {
         let mut pending = self.0.lock().ok()?;
-        let (owner, when, choice) = pending.as_ref()?;
+        let (owner, when, Pending::Choice(choice)) = pending.as_ref()? else {
+            return None;
+        };
         if owner != account
             || when.elapsed() >= Duration::from_secs(120)
             || choice.source_turn != Some(source_turn)
@@ -407,6 +469,29 @@ impl PendingChoice {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn confirmation_is_scoped_to_the_current_offer_and_consumed_once() {
+        let pending = PendingChoice::default();
+        let confirmation = Confirmation {
+            source_turn: 42,
+            label: "Switch tabs for YouTube".into(),
+            action: ProposedAction::Entertainment(Request {
+                operation: Operation::FocusTab,
+                target: "YouTube".into(),
+            }),
+        };
+        pending.offer("first", confirmation.clone());
+        assert!(pending.get("first").is_none());
+        assert!(pending.confirmation("second").is_none());
+        assert!(pending.take_confirmation("second", 42).is_none());
+        assert!(pending.take_confirmation("first", 41).is_none());
+        assert!(pending.take_confirmation("first", 42).is_some());
+        assert!(pending.take_confirmation("first", 42).is_none());
+        pending.offer("first", confirmation);
+        pending.0.lock().unwrap().as_mut().unwrap().1 -= Duration::from_secs(120);
+        assert!(pending.take_confirmation("first", 42).is_none());
+    }
 
     #[test]
     fn identifies_direct_entertainment_requests() {

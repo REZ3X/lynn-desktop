@@ -10,9 +10,11 @@ pub enum BrowserIntent {
     Open(BrowserAction),
 }
 
+#[derive(Clone)]
 pub struct BrowserAction {
     destination: Url,
     service: Service,
+    playback: bool,
 }
 
 pub enum ChatVideo {
@@ -40,6 +42,28 @@ impl Service {
 }
 
 impl BrowserAction {
+    pub fn for_playback(mut self) -> Self {
+        self.playback = true;
+        self
+    }
+
+    pub fn requests_playback(&self) -> bool {
+        self.playback
+    }
+
+    pub fn youtube_destination(&self) -> Option<Url> {
+        if self.service != Service::YouTube {
+            return None;
+        }
+        if self.destination.host_str() == Some("youtu.be") {
+            let id = self.destination.path().strip_prefix('/')?;
+            return Url::parse(&format!("https://www.youtube.com/watch?v={id}")).ok();
+        }
+        let mut url = self.destination.clone();
+        url.set_host(Some("www.youtube.com")).ok()?;
+        Some(url)
+    }
+
     pub fn video_id(&self) -> Option<String> {
         (self.service == Service::YouTube && self.destination.path() == "/watch")
             .then(|| {
@@ -114,6 +138,7 @@ pub fn entertainment_search(service: Service, query: &str) -> Option<BrowserActi
     Some(BrowserAction {
         destination,
         service,
+        playback: false,
     })
 }
 
@@ -218,6 +243,15 @@ pub fn chat_video(
     .into_iter()
     .filter(|prefix| lower_request.starts_with(prefix))
     .max_by_key(|prefix| prefix.len());
+    let playback = action_prefix.is_some_and(|prefix| prefix != "open " && prefix != "pick ")
+        || (action_prefix.is_none() && awaiting_choice);
+    let finish = |action: BrowserAction| {
+        ChatVideo::Open(if playback {
+            action.for_playback()
+        } else {
+            action
+        })
+    };
     let request = action_prefix
         .map(|prefix| &request[prefix.len()..])
         .or((awaiting_choice
@@ -240,7 +274,7 @@ pub fn chat_video(
     ) || (awaiting_choice
         && matches!(normalized.as_str(), "anything" | "surprise me" | "whatever"))
     {
-        return surprise_video_after(previous).map(ChatVideo::Open);
+        return surprise_video_after(previous).map(finish);
     }
     let creator = normalized
         .strip_suffix("'s video")
@@ -251,20 +285,23 @@ pub fn chat_video(
     if let Some(creator) = creator.filter(|creator| !creator.trim().is_empty()) {
         return if creator == "markiplier" {
             // Verified public uploads from Markiplier’s YouTube channel.
-            pick_video(&["iOztnsBPrAA", "dlSw0OicMII"], previous).map(ChatVideo::Open)
+            pick_video(&["iOztnsBPrAA", "dlSw0OicMII"], previous).map(finish)
         } else {
-            entertainment_search(Service::YouTube, &format!("{creator} videos"))
-                .map(ChatVideo::Open)
+            entertainment_search(Service::YouTube, &format!("{creator} videos")).map(finish)
         };
     }
-    let explicit_youtube = youtube_request.is_some() && action_prefix.is_some();
+    let named_youtube = normalized.strip_suffix(" on youtube").filter(|_| playback);
+    let selection = named_youtube.map_or(selection, |topic| selection[..topic.len()].trim());
+    let explicit_youtube = (youtube_request.is_some() && action_prefix.is_some())
+        || named_youtube.is_some()
+        || (playback && selection.starts_with("https://"));
     if !explicit_youtube && (!awaiting_choice || message.trim_end().ends_with('?')) {
         return None;
     }
     if selection.contains("://") {
         return validated(selection)
             .filter(|action| action.service == Service::YouTube)
-            .map(ChatVideo::Open);
+            .map(finish);
     }
     if !selection.is_empty()
         && ![
@@ -285,7 +322,7 @@ pub fn chat_video(
         .iter()
         .any(|prefix| normalized.starts_with(prefix))
     {
-        return entertainment_search(Service::YouTube, selection).map(ChatVideo::Open);
+        return entertainment_search(Service::YouTube, selection).map(finish);
     }
     None
 }
@@ -425,6 +462,7 @@ fn validated(raw: &str) -> Option<BrowserAction> {
     Some(BrowserAction {
         destination,
         service,
+        playback: false,
     })
 }
 

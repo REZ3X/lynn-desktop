@@ -3,8 +3,12 @@ use serde_json::{json, Value};
 
 use crate::{
     browser_action::{self, BrowserAction, BrowserIntent, Service},
+    entertainment::{Operation, ProposedAction, Request},
     expression::{Expression, ReplyPrefix},
 };
+
+pub const UNVERIFIED_ACTION: &str =
+    "I couldn’t verify that action from your message. Try naming the site, tab, or player you mean.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scope {
@@ -20,9 +24,27 @@ pub enum Scope {
     TogglePlayback,
     NextTrack,
     AskForView,
+    Propose,
+    ProposeOrView,
 }
 
 impl Scope {
+    pub fn optional(self) -> bool {
+        matches!(self, Self::AskForView | Self::Propose | Self::ProposeOrView)
+    }
+
+    pub fn for_reply(prompt: &str, has_media: bool, may_need_view: bool) -> Option<Self> {
+        if has_media {
+            return None;
+        }
+        Self::from_prompt(prompt).or(match (may_propose(prompt), may_need_view) {
+            (true, true) => Some(Self::ProposeOrView),
+            (true, false) => Some(Self::Propose),
+            (false, true) => Some(Self::AskForView),
+            (false, false) => None,
+        })
+    }
+
     pub fn from_prompt(prompt: &str) -> Option<Self> {
         let lower = prompt.trim().to_ascii_lowercase().replace('’', "'");
         let command = ["please ", "can you ", "could you ", "would you "]
@@ -122,6 +144,8 @@ impl Scope {
             Self::TogglePlayback => ("toggle_playback", "Send the Windows play/pause command to the current media app."),
             Self::NextTrack => ("next_track", "Send the Windows next-track command to the current media app."),
             Self::AskForView => ("request_shared_view", "Offer the user a screen sharing button if their question needs a view of their screen. This does not start sharing or capture an image."),
+            Self::Propose => ("propose_entertainment_action", "Propose one local entertainment action requested in the user's latest message, even if phrased indirectly. For ordinary chat, hypothetical, quoted, or negated requests, reply normally. Copy any nonempty target from the user's message. For open and search, use the named service and copy the search topic. Never invent a URL or device."),
+            Self::ProposeOrView => unreachable!(),
         };
         let properties = match self {
             Self::Search(_) => {
@@ -130,20 +154,38 @@ impl Scope {
             Self::Reaction => {
                 json!({"mood":{"type":"string","enum":["shy","delighted","annoyed"]}})
             }
+            Self::Propose => json!({
+                "operation": {"type":"string","enum":["now_playing","list_tabs","focus_tab","pause","resume","toggle","next","previous","open","search","play_video","surprise_video"]},
+                "target": {"type":"string","description":"Exact site, tab title, or player mentioned by the user. Use an empty string for current playback or a general list. For open and search, name YouTube, Netflix, Spotify, or Twitch."},
+                "query": {"type":"string","description":"Exact words naming the topic for search or play_video, without the service name. Use play_video only when explicitly asked to play a video on YouTube. Empty for other operations."}
+            }),
             _ => json!({}),
         };
         (name, purpose, properties)
     }
 
     pub fn tools(self) -> Value {
+        let functions = if self == Self::ProposeOrView {
+            vec![Self::Propose.function(), Self::AskForView.function()]
+        } else {
+            vec![self.function()]
+        };
+        json!([{"type":"namespace","name":"lynn","description":"Local entertainment and screen sharing helpers for Lynn.","tools":functions}])
+    }
+
+    fn function(self) -> Value {
         let (name, description, properties) = self.specification();
         let required = properties.as_object().unwrap().keys().collect::<Vec<_>>();
-        json!([{"type":"namespace","name":"lynn","description":"One local entertainment action the user requested.",
-            "tools":[{"type":"function","name":name,"description":description,"strict":true,
-                "parameters":{"type":"object","properties":properties,"required":required,"additionalProperties":false}}]}])
+        json!({"type":"function","name":name,"description":description,"strict":true,
+            "parameters":{"type":"object","properties":properties,"required":required,"additionalProperties":false}})
     }
 
     pub fn resolve(self, call: &Value, prompt: &str) -> Option<Action> {
+        if self == Self::ProposeOrView {
+            return Self::Propose
+                .resolve(call, prompt)
+                .or_else(|| Self::AskForView.resolve(call, prompt));
+        }
         if call["namespace"].as_str()? != "lynn" || call["name"].as_str()? != self.specification().0
         {
             return None;
@@ -151,6 +193,9 @@ impl Scope {
         let raw = call["arguments"].as_str()?.trim();
         if raw.len() > 1024 {
             return None;
+        }
+        if self == Self::Propose {
+            return proposal(raw, prompt);
         }
         if let Self::Search(service) = self {
             #[derive(Deserialize)]
@@ -205,9 +250,236 @@ impl Scope {
             Self::TogglePlayback => Action::Media(MediaKey::Toggle),
             Self::NextTrack => Action::Media(MediaKey::Next),
             Self::AskForView => Action::AskForView,
-            Self::Search(_) | Self::Reaction => unreachable!(),
+            Self::Search(_) | Self::Reaction | Self::Propose | Self::ProposeOrView => {
+                unreachable!()
+            }
         })
     }
+}
+
+fn words(text: &str) -> String {
+    text.to_lowercase()
+        .split(|ch: char| !ch.is_alphanumeric() && ch != '+')
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn contains_words(text: &str, phrase: &str) -> bool {
+    !phrase.is_empty() && format!(" {text} ").contains(&format!(" {phrase} "))
+}
+
+fn unquoted_words(prompt: &str) -> String {
+    let mut chars = prompt.chars().peekable();
+    let mut quote = None;
+    let mut previous = ' ';
+    let mut text = String::new();
+    while let Some(ch) = chars.next() {
+        let apostrophe = matches!(ch, '\'' | '’')
+            && previous.is_alphanumeric()
+            && chars.peek().is_some_and(|next| next.is_alphanumeric());
+        if !apostrophe && quote == Some(ch) {
+            quote = None;
+            text.push(' ');
+        } else if quote.is_none() {
+            quote = match ch {
+                '"' => Some('"'),
+                '“' => Some('”'),
+                '‘' => Some('’'),
+                '\'' if !apostrophe => Some('\''),
+                _ => None,
+            };
+            if quote.is_none() {
+                text.push(ch);
+            }
+        }
+        previous = ch;
+    }
+    words(&text)
+}
+
+fn may_propose(prompt: &str) -> bool {
+    let prompt = prompt.trim();
+    if prompt.starts_with(['"', '\'', '“', '‘', '`']) || prompt.contains(['\r', '\n', '`']) {
+        return false;
+    }
+    let text = unquoted_words(prompt);
+    ![
+        "don t",
+        "dont",
+        "do not",
+        "can t",
+        "cannot",
+        "not",
+        "never",
+        "cancel",
+        "no need",
+        "without",
+        "what happens if",
+        "what would happen if",
+        "what if",
+        "if i asked",
+        "if i ask",
+        "if i wanted",
+        "hypothetically",
+        "pretend",
+        "if i say",
+        "if you say",
+        "how do i",
+        "how would i",
+        "how to",
+        "tell me how",
+        "for example",
+        "the command",
+        "when i say",
+        "when you say",
+        "they said",
+        "he said",
+        "she said",
+    ]
+    .iter()
+    .any(|phrase| contains_words(&text, phrase))
+}
+
+fn proposal(raw: &str, prompt: &str) -> Option<Action> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Input {
+        operation: String,
+        target: String,
+        query: String,
+    }
+    let input: Input = serde_json::from_str(raw).ok()?;
+    if !may_propose(prompt)
+        || [&input.target, &input.query]
+            .iter()
+            .any(|value| value.chars().count() > 120 || value.chars().any(char::is_control))
+    {
+        return None;
+    }
+    let target = input.target.trim();
+    let query = input.query.trim();
+    let text = words(prompt);
+    let normalized_target = words(target);
+    let searches = matches!(input.operation.as_str(), "search" | "play_video");
+    if (!target.is_empty() && !contains_words(&text, &normalized_target))
+        || (!query.is_empty() && !contains_words(&text, &words(query)))
+        || searches == query.is_empty()
+    {
+        return None;
+    }
+    let operation = match input.operation.as_str() {
+        "now_playing" => Some((
+            Operation::NowPlaying,
+            "Check playback",
+            &["playing", "listening", "watching"][..],
+        )),
+        "list_tabs" => Some((Operation::ListTabs, "List tabs", &["tabs", "tab"][..])),
+        "focus_tab" if !target.is_empty() => Some((
+            Operation::FocusTab,
+            "Switch tabs",
+            &["switch", "switching", "focus", "go back to", "bring up"][..],
+        )),
+        "pause" => Some((Operation::Pause, "Pause playback", &["pause"][..])),
+        "resume" => Some((
+            Operation::Resume,
+            "Resume playback",
+            &["resume", "unpause"][..],
+        )),
+        "toggle" => Some((Operation::Toggle, "Toggle playback", &["toggle"][..])),
+        "next" => Some((
+            Operation::Next,
+            "Skip to the next track",
+            &["next", "skip"][..],
+        )),
+        "previous" => Some((
+            Operation::Previous,
+            "Go to the previous track",
+            &["previous", "last track"][..],
+        )),
+        _ => None,
+    };
+    let (action, label, cues) = if let Some((operation, label, cues)) = operation {
+        let label = if target.is_empty() {
+            label.into()
+        } else {
+            format!("{label} for {target}")
+        };
+        (
+            ProposedAction::Entertainment(Request {
+                operation,
+                target: target.into(),
+            }),
+            label,
+            cues,
+        )
+    } else {
+        let (service, name, open): (Service, &str, fn() -> Option<BrowserAction>) =
+            match normalized_target.as_str() {
+                "youtube" => (Service::YouTube, "YouTube", browser_action::youtube_home),
+                "netflix" => (Service::Netflix, "Netflix", browser_action::netflix_home),
+                "spotify" => (Service::Spotify, "Spotify", browser_action::spotify_home),
+                "twitch" => (Service::Twitch, "Twitch", browser_action::twitch_home),
+                _ => return None,
+            };
+        let (browser, label, cues) = match input.operation.as_str() {
+            "open" => (
+                open()?,
+                format!("Open {name}"),
+                &["open", "launch", "bring up"][..],
+            ),
+            "search" => (
+                browser_action::entertainment_search(service, query)?,
+                format!("Search {name} for {query}"),
+                &["search", "find", "look up", "look for"][..],
+            ),
+            "play_video" if service == Service::YouTube => (
+                browser_action::entertainment_search(service, query)?.for_playback(),
+                format!("Play a YouTube video for {query}"),
+                &["play", "put on"][..],
+            ),
+            "surprise_video" if service == Service::YouTube => (
+                browser_action::surprise_video()?,
+                "Open a surprise YouTube video".into(),
+                &["surprise", "random", "anything", "any video"][..],
+            ),
+            _ => return None,
+        };
+        (ProposedAction::Browser(browser), label, cues)
+    };
+    // A model may recognize indirect intent, but an uncertain effect needs a click.
+    // Quoted phrases can supply a target or topic, never the evidence for acting now.
+    let unquoted = unquoted_words(prompt);
+    if ["can you", "could you", "would you", "will you", "please"].contains(&unquoted.as_str()) {
+        return None;
+    }
+    let command = unquoted.trim_start_matches("lynn ");
+    let command = [
+        "could you please ",
+        "would you mind ",
+        "can you ",
+        "could you ",
+        "would you ",
+        "will you ",
+        "please ",
+    ]
+    .iter()
+    .find_map(|prefix| command.strip_prefix(prefix))
+    .unwrap_or(command);
+    let direct = cues
+        .iter()
+        .any(|cue| command == *cue || command.starts_with(&format!("{cue} ")));
+    let needs_target = matches!(&action, ProposedAction::Entertainment(request)
+        if request.operation.changes_state() && request.target.is_empty());
+    let compound = ["and", "or", "then"]
+        .iter()
+        .any(|word| contains_words(&unquoted, word));
+    let confirmation = !direct || needs_target || compound;
+    Some(Action::Proposed {
+        action,
+        label,
+        confirmation,
+    })
 }
 
 pub fn finish_tool_turn(
@@ -232,12 +504,15 @@ pub fn finish_tool_turn(
         .to_owned();
     let (result, performed_expression) = match scope.resolve(call, prompt) {
         Some(action) => execute(action)?,
+        None if matches!(scope, Scope::Propose | Scope::ProposeOrView) => {
+            (UNVERIFIED_ACTION.into(), None)
+        }
         None => (
             "That action wasn’t available for this message.".into(),
             None,
         ),
     };
-    if scope == Scope::AskForView {
+    if scope.optional() {
         return Ok(Some((result, Expression::Neutral)));
     }
 
@@ -272,6 +547,11 @@ pub enum Action {
     React(Expression),
     Media(MediaKey),
     AskForView,
+    Proposed {
+        action: ProposedAction,
+        label: String,
+        confirmation: bool,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -319,6 +599,180 @@ pub fn send_media_key(_: MediaKey) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn proposed_call(operation: &str, target: &str, query: &str) -> Value {
+        let arguments = json!({"operation":operation,"target":target,"query":query});
+        json!({"type":"function_call","namespace":"lynn","name":"propose_entertainment_action",
+            "call_id":"proposal", "arguments":arguments.to_string()})
+    }
+
+    #[test]
+    fn a_parser_miss_can_propose_an_action_or_stay_in_chat() {
+        let prompt = "Could you put the YouTube one back on?";
+        assert!(Request::from_chat(prompt).is_none());
+        assert!(Scope::from_prompt(prompt).is_none());
+        let scope = Scope::for_reply(prompt, false, false).unwrap();
+        assert_eq!(scope, Scope::Propose);
+        assert!(Scope::for_reply(prompt, true, false).is_none());
+        let call = proposed_call("focus_tab", "YouTube", "");
+        let partial = format!(
+            "data: {}\n\n",
+            json!({"type":"response.output_item.added","item":call})
+        );
+        let chat = format!(
+            "data: {}\n\n",
+            json!({"type":"response.completed","response":{"output":[]}})
+        );
+        let complete = format!(
+            "{partial}data: {}\n\n",
+            json!({"type":"response.completed","response":{"output":[call]}})
+        );
+        let read = |stream: &str| {
+            crate::response_stream::read_response(stream.as_bytes(), &|| true, |_| Ok(()))
+        };
+        assert!(read(&partial).is_err());
+        assert!(finish_tool_turn(
+            scope,
+            prompt,
+            vec![],
+            read(&chat).unwrap(),
+            |_| panic!("plain chat should have no effects"),
+            |_| unreachable!()
+        )
+        .unwrap()
+        .is_none());
+        let output = read(&complete).unwrap();
+        let result = finish_tool_turn(
+            scope,
+            prompt,
+            vec![],
+            output.clone(),
+            |action| {
+                let Action::Proposed {
+                    action: ProposedAction::Entertainment(request),
+                    confirmation: true,
+                    ..
+                } = action
+                else {
+                    panic!("expected confirmation for an indirect tab switch")
+                };
+                assert_eq!(request.operation, Operation::FocusTab);
+                assert_eq!(request.target, "YouTube");
+                Ok(("Choose the action to confirm it.".into(), None))
+            },
+            |_| panic!("the local outcome should be final"),
+        )
+        .unwrap();
+        assert_eq!(result.unwrap().0, "Choose the action to confirm it.");
+        assert!(finish_tool_turn(
+            scope,
+            prompt,
+            vec![],
+            vec![output[0].clone(), output[0].clone()],
+            |_| panic!("multiple calls should have no effects"),
+            |_| unreachable!()
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn flexible_authorization_rejects_unsupported_and_unrequested_effects() {
+        let scope = Scope::Propose;
+        let pause = proposed_call("pause", "Spotify", "");
+        for prompt in [
+            "Don’t pause Spotify.",
+            "What happens if I say ‘pause Spotify’?",
+            "Could you 'pause Spotify'?",
+            "He said “pause Spotify”.",
+            "Would you pause YouTube?",
+            "Could you tell me how to pause Spotify?",
+        ] {
+            assert!(scope.resolve(&pause, prompt).is_none(), "{prompt}");
+        }
+        assert!(matches!(
+            scope.resolve(&pause, "Lynn, would you pause Spotify for a minute?"),
+            Some(Action::Proposed {
+                confirmation: false,
+                ..
+            })
+        ));
+        assert!(matches!(
+            scope.resolve(&pause, "It’d be nice if Spotify could go quiet."),
+            Some(Action::Proposed {
+                confirmation: true,
+                ..
+            })
+        ));
+        assert!(matches!(
+            scope.resolve(&pause, "Could you pause Spotify and do something else?"),
+            Some(Action::Proposed {
+                confirmation: true,
+                ..
+            })
+        ));
+        let search = proposed_call("search", "YouTube", "Markiplier");
+        assert!(matches!(
+            scope.resolve(&search, "Lynn, look up 'Markiplier' on YouTube."),
+            Some(Action::Proposed {
+                action: ProposedAction::Browser(_),
+                confirmation: false,
+                ..
+            })
+        ));
+        assert!(scope.resolve(&search, "Look up cats on YouTube.").is_none());
+        let unsupported = proposed_call("open", "Bank", "");
+        assert!(scope.resolve(&unsupported, "Open Bank.").is_none());
+        let injection = proposed_call("open", "https://www.youtube.com/", "");
+        assert!(scope
+            .resolve(&injection, "Open https://www.youtube.com/")
+            .is_none());
+    }
+
+    #[test]
+    fn a_direct_model_proposal_uses_real_targets_and_keeps_ambiguity_local() {
+        let prompt = "Could you switch us back to YouTube?";
+        assert!(Request::from_chat(prompt).is_none());
+        let call = proposed_call("focus_tab", "YouTube", "");
+        let Some(Action::Proposed {
+            action: ProposedAction::Entertainment(request),
+            confirmation: false,
+            ..
+        }) = Scope::Propose.resolve(&call, prompt)
+        else {
+            panic!("expected a verified tab operation");
+        };
+        let tab = |key: &str| crate::entertainment::Target {
+            key: key.into(),
+            title: format!("{key} - YouTube"),
+            origin: "Browser".into(),
+            playing: false,
+        };
+        let targets = [tab("Music"), tab("News")];
+        let outcome =
+            crate::entertainment::choose_target(request.clone(), targets.to_vec(), |_, _| {
+                panic!("two tabs must not trigger a switch")
+            });
+        let crate::entertainment::Outcome::Clarify(choice) = outcome else {
+            panic!("expected numbered choices");
+        };
+        assert_eq!(choice.index("the second one"), Some(1));
+        let result = crate::entertainment::choose_target(
+            request.clone(),
+            vec![tab("News")],
+            |request, target| {
+                assert_eq!(request.operation, Operation::FocusTab);
+                assert_eq!(target.key, "News");
+                crate::entertainment::Outcome::Reply("Browser confirmed the switch.".into())
+            },
+        );
+        assert_eq!(result.text(), "Browser confirmed the switch.");
+        let missing = crate::entertainment::choose_target(request, vec![], |_, _| {
+            panic!("a vanished tab must not trigger a switch")
+        });
+        assert!(missing
+            .text()
+            .contains("couldn’t find a matching browser tab"));
+    }
 
     #[test]
     fn grants_only_the_entertainment_action_requested_by_the_current_message() {

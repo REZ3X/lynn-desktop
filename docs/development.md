@@ -1,5 +1,7 @@
 # Desktop architecture
 
+The [desktop overlay and harness implementation guide](harness-implementation.md) maps the proposed Linux overlay fix, action routing, and local MCP integration to their source files and acceptance checks.
+
 ## Process boundaries
 
 Bundle Tauri 2 and Rust with a React UI, Tailwind CSS 4 and Three.js with `three-vrm`. Keep the local backend in the native Tauri process. Use Tauri commands and events for the webview boundary. The overlay renders Lynn. Separate windows anchor the focusable chat and click-through reply beside her. The wizard and chat take focus only when opened. Rust owns OS window interaction, browser launches, the database and authentication. The desktop app talks directly to OpenAI for inference. Browser navigation uses the user’s own browser and connection. [Tauri window API](https://v2.tauri.app/reference/javascript/api/namespacewindow/)

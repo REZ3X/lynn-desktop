@@ -6,7 +6,7 @@
 
 ## Install and meet Lynn
 
-Download the Windows x64 setup from Releases and run it. Setup installs for the current Windows user and offers to install Microsoft Edge WebView2 if needed. Open **Lynn** from Start. The current preview is unsigned.
+Download the Windows x64 setup from Releases and run it. Setup installs for the current Windows user and downloads Microsoft Edge WebView2 if needed. Choose the larger Windows offline setup to install without an internet connection. Open **Lynn** from Start. The current preview is unsigned.
 
 Choose **Preview Lynn on desktop** to see her move and react to your taps without an account. The signed-out avatar stays quiet and its drawer stays closed. Use the tray menu’s **Connect AI** item to reopen the wizard.
 
@@ -16,6 +16,8 @@ If you hit the active provider’s usage limit while sending a message or attach
 
 The Linux x64 AppImage preview needs an X11-capable desktop with standard OpenGL, EGL and Wayland client libraries. Mark it executable and run it. If FUSE is unavailable, run the AppImage with `--appimage-extract-and-run`. Install `libsecret-tools` and use a desktop with an unlocked Secret Service keyring to save AI credentials. Windows provides native window perching, media controls, and live screen sharing.
 
+On Linux, Lynn avoids DMA-BUF imports for the transparent avatar window. It uses WebKitGTK’s shared-memory compositor on 2.54 and newer and disables the DMA-BUF renderer on earlier versions. Explicit WebKitGTK renderer settings and the NVIDIA explicit-sync override take precedence. [Tauri Linux graphics guidance](https://tauri.app/develop/debug/linux-graphics/)
+
 ## What you can do
 
 - **Move with Lynn.** Click her to open chat, right-click to open Options, or drag and release her. Lynn can wander, climb and perch on windows, recover when a perch disappears, and react to your replies. The tray offers **Quiet mode**, **Pause roaming**, visibility, and **Quit**.
@@ -24,6 +26,10 @@ The Linux x64 AppImage preview needs an X11-capable desktop with standard OpenGL
 - **Control entertainment.** Ask “What’s playing?”, “Pause Spotify”, “List entertainment tabs”, or “Switch to my YouTube tab”. If several tabs or players match, Lynn asks you to choose. You can also open or search YouTube, Netflix, Spotify, and Twitch in your browser. Page opening and playback are reported separately.
 
 Chat and saved notes live on your device. The selected provider processes recent text context and the attachments you send. Windows display snapshots sent to the AI mask Lynn and her visible controls. Ordinary screenshots can still show them. Lynn keeps sharing snapshots out of local chat storage. [Data and tools](docs/architecture.md)
+
+The optional browser pilot lets Lynn find and play YouTube videos in approved tabs in your Chrome or Edge profile, or in a dedicated Chromium profile. [Browser setup](docs/playwright-browser.md)
+
+The optional native app driver lets Lynn inspect and click accessible controls in a window you approve. [Native app setup](docs/native-app-control.md)
 
 ## Lynn in action
 
@@ -54,7 +60,7 @@ npm run tauri dev
 
 Run `npm test` for movement tests and `cargo test --locked --manifest-path src-tauri/Cargo.toml` for Rust tests on Windows. Run `npm run tauri build -- --bundles nsis` for a setup executable under `src-tauri/target/release/bundle/nsis/`. [Tauri Windows prerequisites](https://v2.tauri.app/start/prerequisites/#windows)
 
-On Linux, install the Tauri Linux prerequisites and run `npm run tauri build -- --bundles appimage`. GitHub Actions builds and smoke-tests the x64 AppImage on Ubuntu 22.04. [Tauri Linux prerequisites](https://v2.tauri.app/start/prerequisites/#linux) · [AppImage packaging](https://v2.tauri.app/distribute/appimage/)
+On Linux, install the Tauri Linux prerequisites and run `npm run tauri build -- --bundles appimage`. GitHub Actions builds the x64 AppImage and both Windows installers with Cua Driver. To reproduce those packages, run `python scripts/stage-cua-driver.py windows` or `python3 scripts/stage-cua-driver.py linux`, then add `--config src-tauri/tauri.distribution.conf.json` to the Tauri build command. For the offline Windows installer, also add `--config src-tauri/tauri.windows-offline.conf.json`. [Tauri Linux prerequisites](https://v2.tauri.app/start/prerequisites/#linux) · [AppImage packaging](https://v2.tauri.app/distribute/appimage/)
 
 For the browser-only avatar preview, run `npm run dev`. For local MCP clients, launch the installed `lynn-desktop.exe` with `--entertainment-mcp` over stdio. The optional `--chrome-research-port <port>` connects the MCP tab tools to an explicitly enabled local Chrome research session. The desktop chat can use the Windows controls directly. [Development and acceptance checks](docs/development.md)
 

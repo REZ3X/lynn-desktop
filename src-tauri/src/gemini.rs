@@ -9,7 +9,7 @@ use zeroize::Zeroize;
 
 use crate::credential_store::CredentialStore;
 use crate::expression::{Expression, ReplyPrefix};
-use crate::harness::{Action, Scope};
+use crate::harness::{Action, Scope, UNVERIFIED_ACTION};
 use crate::response_stream::{usage_notice, GEMINI_USAGE_LIMIT};
 
 pub const MODEL: &str = "gemini-3.1-flash-lite";
@@ -146,20 +146,7 @@ fn request(
         "generationConfig": {"maxOutputTokens": 4096}
     });
     if let Some((scope, execute)) = tool {
-        let tools = scope.tools();
-        let tool = &tools[0]["tools"][0];
-        body["tools"] = json!([{"functionDeclarations": [{
-            "name": tool["name"],
-            "description": tool["description"],
-            "parametersJsonSchema": tool["parameters"]
-        }]}]);
-        body["toolConfig"] = if execute && scope == Scope::AskForView {
-            json!({"functionCallingConfig": {"mode": "AUTO"}})
-        } else if execute {
-            json!({"functionCallingConfig": {"mode": "ANY", "allowedFunctionNames": [tool["name"]]}})
-        } else {
-            json!({"functionCallingConfig": {"mode": "NONE"}})
-        };
+        configure_tools(&mut body, scope, execute);
     }
     let request = client()?
         .post(format!("{API}/{MODEL}:streamGenerateContent?alt=sse"))
@@ -176,6 +163,29 @@ fn request(
             .send()
             .map_err(|_| "Could not reach Gemini. Check your connection.")?,
     )
+}
+
+fn configure_tools(body: &mut Value, scope: Scope, execute: bool) {
+    let tools = scope.tools();
+    let functions = tools[0]["tools"].as_array().expect("Lynn tool definitions");
+    let declarations = functions
+        .iter()
+        .map(|tool| {
+            json!({
+                "name": tool["name"],
+                "description": tool["description"],
+                "parametersJsonSchema": tool["parameters"]
+            })
+        })
+        .collect::<Vec<_>>();
+    body["tools"] = json!([{"functionDeclarations": declarations}]);
+    body["toolConfig"] = if execute && scope.optional() {
+        json!({"functionCallingConfig": {"mode": "AUTO"}})
+    } else if execute {
+        json!({"functionCallingConfig": {"mode": "ANY", "allowedFunctionNames": [functions[0]["name"]]}})
+    } else {
+        json!({"functionCallingConfig": {"mode": "NONE"}})
+    };
 }
 
 fn parse_stream(
@@ -261,19 +271,20 @@ pub fn reply(
             return Err("The AI connection changed. Send a new message to try again.".into());
         }
         let call = &part["functionCall"];
-        let args = call.get("args").cloned().unwrap_or_else(|| json!({}));
         let name = call["name"]
             .as_str()
             .ok_or("Gemini sent an incomplete action request.")?;
-        let request = json!({"namespace": "lynn", "name": name, "arguments": args.to_string()});
-        let (result, expression) = match scope.resolve(&request, prompt) {
+        let (result, expression) = match resolve_call(scope, name, call, prompt) {
             Some(action) => execute(action)?,
+            None if matches!(scope, Scope::Propose | Scope::ProposeOrView) => {
+                (UNVERIFIED_ACTION.into(), None)
+            }
             None => (
                 "That action wasn’t available for this message.".into(),
                 None,
             ),
         };
-        if scope == Scope::AskForView {
+        if scope.optional() {
             let _ = delta(result.clone());
             return Ok((result, Expression::Neutral));
         }
@@ -319,6 +330,12 @@ pub fn reply(
     Ok((answer, prefix.expression))
 }
 
+fn resolve_call(scope: Scope, name: &str, call: &Value, prompt: &str) -> Option<Action> {
+    let args = call.get("args").cloned().unwrap_or_else(|| json!({}));
+    let request = json!({"namespace": "lynn", "name": name, "arguments": args.to_string()});
+    scope.resolve(&request, prompt)
+}
+
 pub fn comment(
     key: &str,
     instructions: &str,
@@ -341,6 +358,46 @@ pub fn comment(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gemini_can_return_plain_chat_or_propose_a_grounded_action() {
+        let scope = Scope::ProposeOrView;
+        let mut body = json!({});
+        configure_tools(&mut body, scope, true);
+        assert_eq!(body["toolConfig"]["functionCallingConfig"]["mode"], "AUTO");
+        let declarations = &body["tools"][0]["functionDeclarations"];
+        let name = declarations[0]["name"].as_str().unwrap();
+        assert_eq!(name, "propose_entertainment_action");
+        assert_eq!(declarations[1]["name"], "request_shared_view");
+
+        let mut plain = String::new();
+        let chat =
+            json!({"candidates":[{"content":{"parts":[{"text":"Hey!"}]},"finishReason":"STOP"}]});
+        let stream = format!("data: {chat}\n\n");
+        assert!(parse_stream(stream.as_bytes(), &|| true, |text| {
+            plain.push_str(text);
+            Ok(())
+        })
+        .unwrap()
+        .is_empty());
+        assert_eq!(plain, "Hey!");
+
+        let call =
+            json!({"name":name,"args":{"operation":"focus_tab","target":"YouTube","query":""}});
+        let proposal = json!({"candidates":[{"content":{"parts":[{"functionCall":call}]},"finishReason":"STOP"}]});
+        let stream = format!("data: {proposal}\n\n");
+        let parts = parse_stream(stream.as_bytes(), &|| true, |_| Ok(())).unwrap();
+        let call = &parts[0]["functionCall"];
+        assert!(matches!(
+            resolve_call(scope, name, call, "Could you put the YouTube one back on?"),
+            Some(Action::Proposed {
+                confirmation: true,
+                ..
+            })
+        ));
+        assert!(resolve_call(scope, name, call, "Don’t switch to YouTube.").is_none());
+        assert!(parse_stream(stream.as_bytes(), &|| false, |_| Ok(())).is_err());
+    }
 
     #[test]
     fn pairing_sends_both_key_formats_as_gemini_api_headers() {

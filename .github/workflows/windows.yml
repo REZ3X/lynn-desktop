@@ -13,8 +13,12 @@ permissions:
 
 jobs:
   build:
-    name: Windows x64
+    name: Windows x64 (${{ matrix.setup }})
     runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        setup: [standard, offline]
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
@@ -41,27 +45,45 @@ jobs:
           if (-not (Test-Path "releases/$env:GITHUB_REF_NAME.md")) {
             throw 'This tag needs release notes in releases/.'
           }
-      - run: npm run tauri build -- --bundles nsis
+      - name: Stage Cua Driver
+        run: |
+          python scripts/stage-cua-driver.py windows
+          & src-tauri/bundle-input/cua-driver/cua-driver.exe --version
+          if ($LASTEXITCODE -ne 0) { throw 'The packaged Cua Driver did not start.' }
+      - name: Build installer
+        env:
+          SETUP: ${{ matrix.setup }}
+        run: |
+          $options = @('--bundles', 'nsis', '--config', 'src-tauri/tauri.distribution.conf.json')
+          if ($env:SETUP -eq 'offline') {
+            $options += @('--config', 'src-tauri/tauri.windows-offline.conf.json')
+          }
+          npm run tauri build -- @options
+          if ($LASTEXITCODE -ne 0) { throw 'Windows installer build failed.' }
       - name: Stage installer and checksum
-        id: installer
+        env:
+          SETUP: ${{ matrix.setup }}
         run: |
           $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
           $files = @(Get-ChildItem src-tauri/target/release/bundle/nsis -Filter '*_x64-setup.exe' -File)
           if ($files.Count -ne 1) { throw 'Expected exactly one Windows x64 setup executable.' }
-          $icon = [IO.File]::ReadAllBytes((Resolve-Path 'src-tauri/icons/icon.ico'))
-          $iconSize = [BitConverter]::ToInt32($icon, 14)
-          $iconOffset = [BitConverter]::ToInt32($icon, 18)
-          $resource = [Convert]::ToHexString($icon, $iconOffset, $iconSize)
-          $installer = [Convert]::ToHexString([IO.File]::ReadAllBytes($files[0].FullName))
-          if (!$installer.Contains($resource, [StringComparison]::Ordinal)) { throw 'The Lynn icon is missing from the installer.' }
-          $name = "Lynn-$version-windows-x64-setup.exe"
+          $members = (& 7z l $files[0].FullName | Out-String)
+          if ($LASTEXITCODE -ne 0 -or $members -notmatch 'cua-driver\.exe' -or $members -notmatch 'cua-cursor-theme\.exe') {
+            throw 'The installer is missing Cua Driver.'
+          }
+          $hasWebView = $members -match 'MicrosoftEdgeWebView2RuntimeInstaller\.exe'
+          if ($hasWebView -ne ($env:SETUP -eq 'offline')) { throw 'Unexpected WebView2 payload.' }
+          python -c "import mmap, pathlib, struct, sys; icon = pathlib.Path('src-tauri/icons/icon.ico').read_bytes(); size, offset = struct.unpack_from('<II', icon, 14); f = open(sys.argv[1], 'rb'); assert mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ).find(icon[offset:offset+size]) >= 0, 'Lynn icon missing'" $files[0].FullName
+          if ($LASTEXITCODE -ne 0) { throw 'Installer icon verification failed.' }
+          $suffix = if ($env:SETUP -eq 'offline') { '-offline' } else { '' }
+          $name = "Lynn-$version-windows-x64$suffix-setup.exe"
           New-Item -ItemType Directory -Path distribution | Out-Null
           Copy-Item $files[0].FullName "distribution/$name"
           $hash = (Get-FileHash "distribution/$name" -Algorithm SHA256).Hash.ToLowerInvariant()
           "${hash}  $name" | Set-Content "distribution/$name.sha256" -Encoding ascii
       - uses: actions/upload-artifact@v6
         with:
-          name: lynn-windows-x64
+          name: lynn-${{ matrix.setup }}-windows-x64
           path: distribution/*
           if-no-files-found: error
 
@@ -79,7 +101,7 @@ jobs:
       - name: Install AppImage build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libsecret-tools xvfb xauth xdotool
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libsecret-tools xvfb xauth xdotool xcompmgr x11-xserver-utils python3-pil
       - name: Set up Rust
         run: |
           rustup toolchain install 1.100.1 --profile minimal --component rustfmt
@@ -88,7 +110,11 @@ jobs:
       - run: npm test
       - run: cargo fmt --check --manifest-path src-tauri/Cargo.toml
       - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
-      - run: npm run tauri build -- --bundles appimage
+      - name: Stage Cua Driver
+        run: |
+          python3 scripts/stage-cua-driver.py linux
+          src-tauri/bundle-input/cua-driver/cua-driver --version
+      - run: npm run tauri build -- --bundles appimage --config src-tauri/tauri.distribution.conf.json
       - name: Stage and smoke-test the AppImage
         run: |
           set -euo pipefail
@@ -100,18 +126,16 @@ jobs:
           mkdir distribution
           install -m 755 "${files[0]}" "distribution/$name"
           cd distribution
+          env -u APPIMAGE_EXTRACT_AND_RUN "./$name" --appimage-extract 'usr/lib/*/cua-driver/*'
+          driver=$(find squashfs-root -type f -path '*/cua-driver/cua-driver' -print -quit)
+          test -n "$driver" && test -x "$driver"
+          test -x "$(dirname "$driver")/cua-cursor-theme"
+          "$driver" --version
+          rm -r squashfs-root
           printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"package-check","version":"1"}}}' |
             timeout 30s "./$name" --entertainment-mcp | jq -e '.id == 1 and .result.serverInfo.name == "lynn-entertainment"'
-          dbus-run-session -- xvfb-run -a env WEBKIT_DISABLE_DMABUF_RENDERER=1 bash -eu -c '
-            timeout 35s "$1" >appimage-startup.log 2>&1 &
-            launch=$!
-            trap '\''kill "$launch" 2>/dev/null || true'\'' EXIT
-            if ! timeout 25s xdotool search --sync --onlyvisible --name "^Lynn$"; then
-              cat appimage-startup.log
-              exit 1
-            fi
-          ' _ "./$name"
-          rm appimage-startup.log
+          dbus-run-session -- xvfb-run -a -s "-screen 0 1120x800x24" \
+            /usr/bin/python3 ../scripts/linux-overlay-smoke.py "./$name"
           sha256sum -- "$name" > "$name.sha256"
       - uses: actions/upload-artifact@v6
         with:
@@ -138,6 +162,12 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
+          version=${TAG#v}
+          test "$(find distribution -maxdepth 1 -type f | wc -l)" -eq 6
+          for artifact in "Lynn-$version-windows-x64-setup.exe" "Lynn-$version-windows-x64-offline-setup.exe" "Lynn-$version-linux-x64.AppImage"; do
+            test -s "distribution/$artifact"
+            test -s "distribution/$artifact.sha256"
+          done
           (cd distribution && sha256sum -c -- *.sha256)
           if gh release view "$TAG" >/dev/null 2>&1; then
             test "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true

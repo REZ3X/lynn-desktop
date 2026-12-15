@@ -15,7 +15,10 @@ mod expression;
 mod gemini;
 mod geometry;
 mod harness;
+mod mcp_browser;
+mod mcp_client;
 mod media;
+mod native_app_driver;
 mod native_entertainment;
 mod response_stream;
 mod screen_capture;
@@ -338,8 +341,12 @@ fn watch_pointer(overlay: WebviewWindow, chat: WebviewWindow, reply: WebviewWind
 }
 
 fn main() {
-    let mut args = std::env::args_os().skip(1);
-    if args.next().is_some_and(|arg| arg == "--entertainment-mcp") {
+    let mut args = std::env::args_os().skip(1).peekable();
+    let mut first = args.next();
+    if first
+        .as_deref()
+        .is_some_and(|arg| arg == "--entertainment-mcp")
+    {
         let research = match args.next() {
             None => Ok(None),
             Some(flag) if flag == "--chrome-research-port" => args
@@ -360,6 +367,80 @@ fn main() {
         }
         return;
     }
+    let native_enabled = first
+        .as_deref()
+        .is_some_and(|arg| arg == "--native-app-driver");
+    let native_driver = if native_enabled {
+        let result = args
+            .next()
+            .ok_or_else(|| "Supply the path to Cua Driver.".to_owned())
+            .and_then(|driver| {
+                let legacy_vlc = args.next_if(|value| !value.to_string_lossy().starts_with("--"));
+                native_app_driver::NativeAppDriver::enabled(
+                    std::path::Path::new(&driver),
+                    legacy_vlc.as_deref().map(std::path::Path::new),
+                )
+            });
+        first = args.next();
+        match result {
+            Ok(driver) => driver,
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+        }
+    } else {
+        native_app_driver::NativeAppDriver::default()
+    };
+    let existing_browser = first
+        .as_deref()
+        .is_some_and(|arg| arg == "--playwright-mcp-existing");
+    let browser_enabled = existing_browser
+        || first
+            .as_deref()
+            .is_some_and(|arg| arg == "--playwright-mcp");
+    if native_enabled && first.is_some() && !browser_enabled {
+        eprintln!("Unexpected option after the native app driver paths.");
+        std::process::exit(1);
+    }
+    let browser = if browser_enabled {
+        let result = (|| {
+            let path = args
+                .next()
+                .ok_or("Supply the path to Playwright MCP’s cli.js.")?;
+            let mode = if existing_browser {
+                let channel = args
+                    .next()
+                    .map(|channel| channel.into_string())
+                    .transpose()
+                    .map_err(|_| "Supply chrome or msedge as the browser name.")?;
+                let profile = args
+                    .next()
+                    .map(|profile| profile.into_string())
+                    .transpose()
+                    .map_err(|_| "Supply a valid browser profile folder name.")?;
+                mcp_browser::Mode::existing(channel.as_deref().unwrap_or("chrome"), profile)?
+            } else {
+                mcp_browser::Mode::Dedicated
+            };
+            if args.next().is_some() {
+                return Err("Unexpected Playwright MCP launch option.".into());
+            }
+            mcp_browser::Browser::enabled(path.into(), mode)
+        })();
+        match result {
+            Ok(browser) => browser,
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+        }
+    } else {
+        mcp_browser::Browser::default()
+    };
+    #[cfg(target_os = "linux")]
+    configure_linux_renderer();
+
     let builder = tauri::Builder::default();
     #[cfg(any(windows, target_os = "linux"))]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
@@ -368,6 +449,7 @@ fn main() {
 
     builder
         .manage(entertainment::PendingChoice::default())
+        .manage(browser)
         .manage(Mutex::new(CompanionPreferences::default()))
         .manage(companion_ui::Reply::default())
         .manage(window_sharing::WindowSharing::default())
@@ -397,7 +479,25 @@ fn main() {
             connection::chat_clear,
             connection::preview_disconnect
         ])
-        .setup(|app| {
+        .setup(move |app| {
+            let bundled_driver = if native_enabled {
+                None
+            } else {
+                let binary = if cfg!(windows) {
+                    "cua-driver.exe"
+                } else {
+                    "cua-driver"
+                };
+                app.path().resource_dir().ok().and_then(|dir| {
+                    native_app_driver::NativeAppDriver::enabled(
+                        &dir.join("cua-driver").join(binary),
+                        None,
+                    )
+                    .ok()
+                })
+            };
+            let native_enabled = native_enabled || bundled_driver.is_some();
+            app.manage(bundled_driver.unwrap_or(native_driver));
             let data = app.path().app_local_data_dir().ok();
             if let Some(path) = &data {
                 let _ = std::fs::create_dir_all(path);
@@ -442,6 +542,26 @@ fn main() {
                 app,
                 &[&controls, &pause, &quiet, &stop_sharing, &visibility, &quit],
             )?;
+            let disconnect_browser = MenuItem::with_id(
+                app,
+                "disconnect-browser",
+                "Disconnect browser control",
+                true,
+                None::<&str>,
+            )?;
+            if browser_enabled {
+                menu.insert(&disconnect_browser, 5)?;
+            }
+            let disconnect_native = MenuItem::with_id(
+                app,
+                "disconnect-native",
+                "Disconnect native app control",
+                true,
+                None::<&str>,
+            )?;
+            if native_enabled {
+                menu.insert(&disconnect_native, if browser_enabled { 6 } else { 5 })?;
+            }
             app.manage(VisibilityItem(visibility.clone()));
             app.manage(ControlsItem(controls));
             app.manage(window_sharing::SharingMenu(stop_sharing));
@@ -498,6 +618,30 @@ fn main() {
                         }
                     }
                     "stop-sharing" => window_sharing::stop(app),
+                    "disconnect-browser" => {
+                        let _ = disconnect_browser.set_enabled(false);
+                        let app = app.clone();
+                        tauri::async_runtime::spawn_blocking(move || {
+                            app.state::<mcp_browser::Browser>().disconnect();
+                        });
+                    }
+                    "disconnect-native" => {
+                        let _ = disconnect_native.set_enabled(false);
+                        let app = app.clone();
+                        tauri::async_runtime::spawn_blocking(move || {
+                            app.state::<native_app_driver::NativeAppDriver>()
+                                .disconnect();
+                        });
+                    }
+                    "quit" if browser_enabled || native_enabled => {
+                        let app = app.clone();
+                        tauri::async_runtime::spawn_blocking(move || {
+                            app.state::<mcp_browser::Browser>().disconnect();
+                            app.state::<native_app_driver::NativeAppDriver>()
+                                .disconnect();
+                            app.exit(0);
+                        });
+                    }
                     "quit" => app.exit(0),
                     _ => {}
                 })
@@ -540,4 +684,54 @@ fn main() {
         })
         .run(tauri::generate_context!())
         .expect("could not start Lynn");
+}
+
+#[cfg(target_os = "linux")]
+fn configure_linux_renderer() {
+    if [
+        "WEBKIT_DMABUF_RENDERER_FORCE_SHM",
+        "WEBKIT_DISABLE_DMABUF_RENDERER",
+        "WEBKIT_DISABLE_COMPOSITING_MODE",
+        "__NV_DISABLE_EXPLICIT_SYNC",
+    ]
+    .iter()
+    .all(|name| std::env::var_os(name).is_none())
+    {
+        // These getters query the loaded library without initializing GTK.
+        let version = unsafe {
+            (
+                webkit2gtk::ffi::webkit_get_major_version(),
+                webkit2gtk::ffi::webkit_get_minor_version(),
+            )
+        };
+        std::env::set_var(linux_renderer_flag(version), "1");
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn linux_renderer_flag(version: (u32, u32)) -> &'static str {
+    // Starting with 2.54, disabling DMA-BUF outright can lose undamaged regions
+    // of transparent windows. Keep the compositor enabled on that path.
+    if version >= (2, 54) {
+        "WEBKIT_DMABUF_RENDERER_FORCE_SHM"
+    } else {
+        "WEBKIT_DISABLE_DMABUF_RENDERER"
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn linux_renderer_uses_shared_memory_compositing_on_newer_webkit() {
+    assert_eq!(
+        linux_renderer_flag((2, 50)),
+        "WEBKIT_DISABLE_DMABUF_RENDERER"
+    );
+    assert_eq!(
+        linux_renderer_flag((2, 52)),
+        "WEBKIT_DISABLE_DMABUF_RENDERER"
+    );
+    assert_eq!(
+        linux_renderer_flag((2, 54)),
+        "WEBKIT_DMABUF_RENDERER_FORCE_SHM"
+    );
 }

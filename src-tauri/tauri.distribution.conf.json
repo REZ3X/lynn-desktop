@@ -1,0 +1,8 @@
+{
+  "bundle": {
+    "resources": {
+      "../src/assets/README.md": "avatar-credits.md",
+      "bundle-input/cua-driver/": "cua-driver/"
+    }
+  }
+}

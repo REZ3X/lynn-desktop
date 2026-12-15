@@ -130,9 +130,21 @@ type AiProvider = 'chatgpt' | 'gemini';
 type ConnectionStatus = { connected: boolean; account: string | null; registered: boolean;
   chatgpt: boolean; gemini: boolean; provider: AiProvider | null; screenSharing?: boolean };
 type Turn = { id: number; prompt: string; reply: string | null; proactive?: boolean; sharedView?: boolean; attachmentKind?: Attachment['kind'] | null;
-  follow_up?: 'share' | 'answer_with_view' | 'pick_video'; choice?: { question: string; options: string[] } };
+  follow_up?: 'share' | 'answer_with_view' | 'pick_video'; choice?: { question: string; options: string[]; cancelable?: boolean } };
 type ChatRequest = { kind: 'send'; prompt: string; attachment?: Attachment; includeSharedView?: boolean } | { kind: 'retry'; id: number }
   | { kind: 'choose'; sourceTurn: number; number: number } | { kind: 'answer_with_view'; sourceTurn: number };
+
+const offlineChatNotice = 'Aww, I can’t connect right now. I’m still here, though. Try again when you’re back online. ♡';
+const offlineSetupNotice = 'Come back online to sign in. You can still preview Lynn on your desktop.';
+
+function isOfflineReply(error: unknown) {
+  if (navigator.onLine) return false;
+  const message = String(error);
+  return message.startsWith('Could not reach OpenAI.')
+    || message.startsWith('Could not reach Gemini.')
+    || message === 'The connection ended during the reply.'
+    || message === 'The connection to Gemini ended during the reply.';
+}
 
 function Controls({ surface }: { surface: 'setup' | 'chat' | 'preview' }) {
   const isChat = surface === 'chat';
@@ -145,6 +157,7 @@ function Controls({ surface }: { surface: 'setup' | 'chat' | 'preview' }) {
   const [addingGemini, setAddingGemini] = useState(false);
   const [pending, setPending] = useState(false);
   const [reply, setReply] = useState('');
+  const [offlineTurn, setOfflineTurn] = useState<number | null>(null);
   const [turns, setTurns] = useState<Turn[]>([]);
   const [prompt, setPrompt] = useState('');
   const [includeSharedView, setIncludeSharedView] = useState(false);
@@ -260,6 +273,11 @@ function Controls({ surface }: { surface: 'setup' | 'chat' | 'preview' }) {
     }
   };
   const checkConnection = async (action: 'connect' | 'disconnect') => {
+    if (busy.current) return;
+    if (action === 'connect' && !navigator.onLine) {
+      setStatus(offlineSetupNotice);
+      return;
+    }
     busy.current = true;
     setPending(true);
     setStatus(action === 'connect' ? 'Finish sign-in in your browser.' : '');
@@ -293,6 +311,10 @@ function Controls({ surface }: { surface: 'setup' | 'chat' | 'preview' }) {
   };
   const changeAi = async (command: 'gemini_connect' | 'gemini_disconnect' | 'select_provider', args?: { key: string } | { provider: AiProvider }) => {
     if (busy.current) return;
+    if (command === 'gemini_connect' && !navigator.onLine) {
+      setStatus(offlineSetupNotice);
+      return;
+    }
     busy.current = true;
     setPending(true);
     setStatus('');
@@ -323,6 +345,7 @@ function Controls({ surface }: { surface: 'setup' | 'chat' | 'preview' }) {
     setSending(request);
     setReply('');
     setStatus('');
+    setOfflineTurn(null);
     try {
       const delta = new Channel<string>();
       delta.onmessage = text => setReply(previous => previous + text);
@@ -333,13 +356,23 @@ function Controls({ surface }: { surface: 'setup' | 'chat' | 'preview' }) {
         setIncludeSharedView(false);
       }
     } catch (error) {
-      setStatus(String(error));
+      const offline = isOfflineReply(error);
       const history = await invoke<Turn[]>('chat_history').catch(() => null);
+      const latest = history?.findLast(turn => !turn.proactive);
+      const savedSend = request.kind === 'send' && latest && latest.id !== lastUserTurn
+        && latest.prompt === request.prompt.trim();
+      const failedTurn = latest?.reply === null && (savedSend || request.kind === 'retry' && latest.id === request.id
+        || request.kind === 'answer_with_view' && latest.id === request.sourceTurn) ? latest.id : null;
+      if (offline && failedTurn !== null) {
+        setOfflineTurn(failedTurn);
+      } else {
+        setStatus(offline ? offlineChatNotice : String(error));
+      }
       if (history) {
-        if (request.kind === 'send' && history.at(-1)?.id !== turns.at(-1)?.id
-          && history.at(-1)?.prompt === request.prompt.trim()) {
+        if (savedSend) {
           setPrompt('');
           setAttachment(null);
+          setIncludeSharedView(false);
         }
         setTurns(history);
       }
@@ -359,6 +392,7 @@ function Controls({ surface }: { surface: 'setup' | 'chat' | 'preview' }) {
     try {
       await invoke('chat_clear');
       setTurns([]);
+      setOfflineTurn(null);
       setConfirmClear(false);
     } catch (error) {
       setStatus(String(error));
@@ -471,7 +505,7 @@ function Controls({ surface }: { surface: 'setup' | 'chat' | 'preview' }) {
             {!turn.proactive && <p className="chat-user">{turn.sharedView && <span className="chat-image-label">Shared view</span>}{turn.attachmentKind && <span className="chat-image-label">{attachmentLabels[turn.attachmentKind]}</span>}{turn.prompt}</p>}
             {turn.choice ? <div className="chat-lynn chat-clarification">
               <p>{turn.choice.question}</p>
-              <ol aria-label="Entertainment choices">
+              <ol aria-label="Available actions">
                 {turn.choice.options.map((label, index) => <li key={index}>
                   <button type="button" disabled={pending || !connection?.connected}
                     onClick={() => { void send({ kind: 'choose', sourceTurn: turn.id, number: index + 1 }); }}>
@@ -479,6 +513,8 @@ function Controls({ surface }: { surface: 'setup' | 'chat' | 'preview' }) {
                   </button>
                 </li>)}
               </ol>
+              {turn.choice.cancelable && <button type="button" className="chat-action" disabled={pending || !connection?.connected}
+                onClick={() => { void send({ kind: 'send', prompt: 'Cancel' }); }}>Cancel</button>}
             </div> : sending?.kind === 'answer_with_view' && sending.sourceTurn === turn.id ? <p className="chat-lynn">{reply || 'Lynn is looking at your shared view…'}</p>
               : turn.reply !== null ? <div className="chat-lynn"><p>{turn.proactive && <span className="chat-proactive-label">Lynn started the conversation</span>}{turn.reply}</p>
                 {turn.id === lastUserTurn && turn.follow_up === 'pick_video' && <button type="button" className="chat-action" disabled={pending} onClick={() => { void send({ kind: 'send', prompt: 'Play a surprise video' }); }}>Surprise me</button>}
@@ -490,7 +526,9 @@ function Controls({ surface }: { surface: 'setup' | 'chat' | 'preview' }) {
                   <button type="button" className="quiet-button" disabled={pending} onClick={() => setDismissedShareTurn(turn.id)}>Cancel</button></div>}
               </div>
               : sending?.kind === 'retry' && sending.id === turn.id ? <p className="chat-lynn">{reply || 'Lynn is replying…'}</p>
-              : <p className="chat-interrupted">{turn.sharedView ? 'Reply interrupted. Send a new message for a fresh view.' : 'Reply interrupted'} {!turn.sharedView && turn.id === lastUserTurn &&
+              : <p className="chat-interrupted" role={offlineTurn === turn.id ? 'status' : undefined}>
+                {offlineTurn === turn.id ? offlineChatNotice : turn.sharedView ? 'Reply interrupted.' : 'Reply interrupted'}
+                {turn.sharedView && ' Send a new message for a fresh view.'} {!turn.sharedView && turn.id === lastUserTurn &&
                 <button className="quiet-button" disabled={pending || !connection?.connected} onClick={() => { void send({ kind: 'retry', id: turn.id }); }}>Retry</button>}</p>}
           </div>)}
           {sending?.kind === 'choose' && <p className="chat-lynn" role="status">Checking that choice…</p>}
