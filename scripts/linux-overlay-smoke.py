@@ -38,12 +38,19 @@ def wait_for(description, check, timeout=20):
     raise RuntimeError(f"Timed out waiting for {description}.")
 
 
-def wizard_painted(window_id):
+def preview_button(window_id):
     x, y, width, height = geometry(window_id)
     wizard = ImageGrab.grab(bbox=(x, y, x + width, y + height)).convert("RGB")
-    # The filled ChatGPT button confirms the webview has painted its controls.
-    colors = wizard.getcolors(width * height)
-    return any(color == (96, 56, 111) and count > 1000 for count, color in colors)
+    # The Preview button is present even when the desktop keyring is unavailable.
+    border = (200, 179, 204)  # .setup-preview border in src/styles.css
+    edges = [
+        row for row in range(height)
+        if all(wizard.getpixel((column, row)) == border
+               for column in range(width // 4, 3 * width // 4))
+    ]
+    if len(edges) == 2 and edges[1] - edges[0] >= 20:
+        return x + width // 2, y + (edges[0] + edges[1]) // 2
+    return None
 
 
 def overlay_frame(window_id):
@@ -75,8 +82,22 @@ def sample(window_id, phase):
 
 def exercise():
     wizard = wait_for("the setup window", lambda: window("Lynn"))
-    wait_for("the setup controls to paint", lambda: wizard_painted(wizard))
-    xdotool("windowfocus", wizard, "key", "--delay", 150, "Tab", "Tab", "Tab", "Return")
+    position = None
+    positioned_at = time.monotonic()
+
+    def settled_preview():
+        nonlocal position, positioned_at
+        current = preview_button(wizard)
+        if current != position:
+            # The keyring lookup can change the layout after the first paint.
+            position = current
+            positioned_at = time.monotonic()
+        if current and time.monotonic() - positioned_at >= 0.5:
+            return current
+        return None
+
+    preview_x, preview_y = wait_for("the setup Preview button to settle", settled_preview)
+    xdotool("windowfocus", wizard, "mousemove", preview_x, preview_y, "click", 1)
     overlay = wait_for("Lynn’s signed-out overlay", lambda: window("Lynn companion"))
     wait_for("the first transparent avatar frame", lambda: overlay_frame(overlay) == (True, True))
     for _ in range(8):
