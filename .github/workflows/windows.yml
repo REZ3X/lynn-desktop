@@ -53,8 +53,14 @@ jobs:
       - name: Build installer
         env:
           SETUP: ${{ matrix.setup }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
         run: |
           $options = @('--bundles', 'nsis', '--config', 'src-tauri/tauri.distribution.conf.json')
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            if (-not $env:TAURI_SIGNING_PRIVATE_KEY) { throw 'The release updater signing key is required.' }
+            $options += @('--config', 'src-tauri/tauri.update.conf.json')
+          }
           if ($env:SETUP -eq 'offline') {
             $options += @('--config', 'src-tauri/tauri.windows-offline.conf.json')
           }
@@ -79,6 +85,11 @@ jobs:
           $name = "Lynn-$version-windows-x64$suffix-setup.exe"
           New-Item -ItemType Directory -Path distribution | Out-Null
           Copy-Item $files[0].FullName "distribution/$name"
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            $signature = "$($files[0].FullName).sig"
+            if (-not (Test-Path $signature -PathType Leaf) -or (Get-Item $signature).Length -eq 0) { throw 'Missing updater signature.' }
+            Copy-Item $signature "distribution/$name.sig"
+          }
           $hash = (Get-FileHash "distribution/$name" -Algorithm SHA256).Hash.ToLowerInvariant()
           "${hash}  $name" | Set-Content "distribution/$name.sha256" -Encoding ascii
       - uses: actions/upload-artifact@v6
@@ -114,7 +125,18 @@ jobs:
         run: |
           python3 scripts/stage-cua-driver.py linux
           src-tauri/bundle-input/cua-driver/cua-driver --version
-      - run: npm run tauri build -- --bundles appimage --config src-tauri/tauri.distribution.conf.json
+      - name: Build AppImage
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
+        run: |
+          set -euo pipefail
+          options=(--bundles appimage --config src-tauri/tauri.distribution.conf.json)
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            test -n "$TAURI_SIGNING_PRIVATE_KEY"
+            options+=(--config src-tauri/tauri.update.conf.json)
+          fi
+          npm run tauri build -- "${options[@]}"
       - name: Stage and smoke-test the AppImage
         run: |
           set -euo pipefail
@@ -125,6 +147,10 @@ jobs:
           test "${#files[@]}" -eq 1
           mkdir distribution
           install -m 755 "${files[0]}" "distribution/$name"
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            test -s "${files[0]}.sig"
+            cp "${files[0]}.sig" "distribution/$name.sig"
+          fi
           cd distribution
           env -u APPIMAGE_EXTRACT_AND_RUN "./$name" --appimage-extract 'usr/lib/*/cua-driver/*'
           driver=$(find squashfs-root -type f -path '*/cua-driver/cua-driver' -print -quit)
@@ -163,10 +189,11 @@ jobs:
         run: |
           set -euo pipefail
           version=${TAG#v}
-          test "$(find distribution -maxdepth 1 -type f | wc -l)" -eq 6
+          test "$(find distribution -maxdepth 1 -type f | wc -l)" -eq 9
           for artifact in "Lynn-$version-windows-x64-setup.exe" "Lynn-$version-windows-x64-offline-setup.exe" "Lynn-$version-linux-x64.AppImage"; do
             test -s "distribution/$artifact"
             test -s "distribution/$artifact.sha256"
+            test -s "distribution/$artifact.sig"
           done
           (cd distribution && sha256sum -c -- *.sha256)
           if gh release view "$TAG" >/dev/null 2>&1; then

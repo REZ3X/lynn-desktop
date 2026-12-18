@@ -49,3 +49,17 @@ The wizard lists eligible ChatGPT Plus and Pro accounts and explains model and a
 ## 0.1.19 providers, capture and AppImage
 
 Test text, screenshots, attachments and one entertainment action through each provider. Open Lynn’s chat during a climb and from a perch, then verify she lands and stays on the floor. Share a display, ask what is visible, switch apps and ask “What about now?” Verify Lynn is masked in the AI frame and visible in a normal Windows screenshot. On Linux, launch the AppImage on an X11 desktop with a Secret Service keyring, open and close the drawer, and restart to check the saved connection.
+
+## Future experiment
+
+### Farra and Lynn encounter
+
+Explore a brief, opt-in encounter when both companions are visible on the same Windows monitor. If they roam close enough, Lynn pauses and looks at Farra. Farra looks back, then both resume roaming. Give the encounter a cooldown so it stays occasional.
+
+Keep the apps independent. Each would animate its own avatar and exchange minimal position and availability cues over a local connection. Check that the gaze direction and timing line up across display scaling before considering dialogue or coordinated movement.
+
+### Dedicated update API
+
+The local implementation uses Lynn Grow (`../grow/` in the workspace), with an intended endpoint at `https://growing-lynn.rejaka.id`. Lynn checks on startup, every six hours while running, and from **Check for updates** in the tray. The API selects the published stable release for the installed version and platform. GitHub Releases hosts the downloads, and Tauri verifies the package signature and signed version before installation.
+
+The first release with an updater still needs a manual install for existing users. Before publishing it, deploy the service, configure the signing secrets, and verify an upgrade on Windows and Linux that preserves sign-in, chat history, and settings. A beta channel and staged rollouts remain future work. See [update setup](updates.md).

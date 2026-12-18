@@ -22,6 +22,8 @@ mod native_app_driver;
 mod native_entertainment;
 mod response_stream;
 mod screen_capture;
+#[cfg(any(windows, target_os = "linux"))]
+mod updates;
 mod window_sharing;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -446,6 +448,11 @@ fn main() {
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
         let _ = show_tray_panel(app.clone());
     }));
+    #[cfg(any(windows, target_os = "linux"))]
+    let builder = builder
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init());
 
     builder
         .manage(entertainment::PendingChoice::default())
@@ -562,6 +569,21 @@ fn main() {
             if native_enabled {
                 menu.insert(&disconnect_native, if browser_enabled { 6 } else { 5 })?;
             }
+            #[cfg(any(windows, target_os = "linux"))]
+            let update_item = MenuItem::with_id(
+                app,
+                "check-updates",
+                "Check for updates",
+                true,
+                None::<&str>,
+            )?;
+            #[cfg(any(windows, target_os = "linux"))]
+            menu.insert(
+                &update_item,
+                5 + usize::from(browser_enabled) + usize::from(native_enabled),
+            )?;
+            #[cfg(any(windows, target_os = "linux"))]
+            updates::start(app.handle(), update_item.clone());
             app.manage(VisibilityItem(visibility.clone()));
             app.manage(ControlsItem(controls));
             app.manage(window_sharing::SharingMenu(stop_sharing));
@@ -593,6 +615,8 @@ fn main() {
                 .menu(&menu)
                 .show_menu_on_left_click(false)
                 .on_menu_event(move |app, event| match event.id().as_ref() {
+                    #[cfg(any(windows, target_os = "linux"))]
+                    "check-updates" => updates::check(app.clone(), update_item.clone(), true),
                     "controls" => {
                         let _ = show_tray_panel(app.clone());
                     }

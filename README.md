@@ -6,7 +6,9 @@
 
 ## Install and meet Lynn
 
-Download the Windows x64 setup from Releases and run it. Setup installs for the current Windows user and downloads Microsoft Edge WebView2 if needed. Choose the larger Windows offline setup to install without an internet connection. Open **Lynn** from Start. The current preview is unsigned.
+Download the Windows x64 setup from Releases and run it. Setup installs for the current Windows user and downloads Microsoft Edge WebView2 if needed. Choose the larger Windows offline setup to install without an internet connection. Open **Lynn** from Start. Windows may show a publisher warning during setup.
+
+Starting with v0.1.24, Lynn can check for and install signed updates through **Check for updates** in the tray. She also checks on startup and every six hours while running. Install v0.1.24 manually if you are using an earlier version. [Desktop updates](docs/updates.md)
 
 Choose **Preview Lynn on desktop** to see her move and react to your taps without an account. The signed-out avatar stays quiet and its drawer stays closed. Use the tray menu’s **Connect AI** item to reopen the wizard.
 

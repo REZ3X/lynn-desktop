@@ -16,6 +16,8 @@ Keep window geometry separate from movement decisions so roam and perch logic ca
 
 The floating chat can check and recover a connection. Conversation, memory and replies are scoped to that window. While Lynn is held, falling or standing on a landed ledge, the native side can return visible window bounds in stacking order. The movement simulation uses those bounds to find exposed landing surfaces. Nearby pointer position drives gaze locally while Lynn is visible.
 
+The Rust runtime checks Lynn Grow for desktop updates using the installed version, operating system and architecture. The API serves release metadata from GitHub Releases without an AI account. Tauri verifies the package signature and signed version before installing after user confirmation. Checks run independently of the avatar, chat and AI provider. [Desktop updates](updates.md)
+
 ## AI connections
 
 Use the documented open-source Sign in with ChatGPT flow. Open the system browser and use a short-lived loopback callback with PKCE, state and nonce. Persist the installation identifier and issued client registration as documented. Keep credentials in the OS credential store, validate the returned identity and plan-usage permission, and refresh credentials in the native process. React receives status and user-facing errors. The local browser callback confirms the browser step, keeps credentials out of the page and removes the query string from the address bar. Confirm the supported integration against current docs when implementing it. [Registration and sign-in](https://developers.openai.com/siwc/token-sharing-open-source/sign-in) · [Accounts and sessions](https://developers.openai.com/siwc/token-sharing-open-source/profiles-and-sessions)
