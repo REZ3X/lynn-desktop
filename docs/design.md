@@ -25,6 +25,10 @@ During a walk, each supporting foot moves backward relative to Lynn by the dista
 
 A pickup holds the selected point against the pointer while Lynn tucks and sways. A grab near her head pivots around the point on her head, and a grab lower down follows the torso.
 
+After about two and a half seconds of being held, Lynn starts to squirm. Her legs kick in alternating strokes, her arms wriggle, and her expression grows annoyed. At six seconds she slips free, drops through the normal landing physics and releases the pointer capture. Reduced motion suppresses the squirming animation and keeps the escape available.
+
+**Come here, Lynn** in the tray gives the user a moment to move the pointer after closing the menu. Lynn walks to a nearby spot on the desktop floor on that display and rests there for a while. The request works while roaming is paused and while Lynn is signed out. If she changes displays, she arrives inside the destination work area.
+
 The starting avatar is the cat-eared **少女A** VRM 0.0 by くつした. The listing declares CC0 and permits modification and redistribution. Record the origin and license alongside the actual file used. Retarget original reference footage or cleared motion clips, then clean up contact, weight shifts and timing by hand on this model. Dance can follow once her everyday movements feel right. [VRoid listing and terms](https://hub.vroid.com/en/characters/5271108759876567944/models/6364672505953706157) · [Three VRM animation library](https://pixiv.github.io/three-vrm/docs/modules/three-vrm-animation.html)
 
 ## Visual direction

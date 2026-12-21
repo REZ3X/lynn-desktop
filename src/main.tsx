@@ -8,6 +8,7 @@ import { MemoryPanel } from './memory-panel.tsx';
 import { ChatIcon } from './chat-icon.tsx';
 import { type Attachment, attachmentLabels, attachmentPrompt, fileTypes, readAttachment } from './chat-attachment.ts';
 import { useWindowSharing, WindowSharingPanel } from './window-sharing.tsx';
+import { UpdatePanel } from './update-panel.tsx';
 import type { Gesture, Placement } from './movement.ts';
 import avatarUrl from './assets/lynn.vrm?url';
 import './styles.css';
@@ -626,4 +627,5 @@ function Controls({ surface }: { surface: 'setup' | 'chat' | 'preview' }) {
 const label = native ? getCurrentWindow().label : 'preview';
 createRoot(document.getElementById('root')!).render(label === 'companion' ? <Overlay />
   : label === 'reply' ? <ReplyBubble />
+    : label === 'update' ? <UpdatePanel />
     : <Controls surface={label === 'chat' ? 'chat' : label === 'preview' ? 'preview' : 'setup'} />);

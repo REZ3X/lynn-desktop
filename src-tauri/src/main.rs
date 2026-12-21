@@ -484,7 +484,11 @@ fn main() {
             connection::chat_memory,
             connection::chat_reply,
             connection::chat_clear,
-            connection::preview_disconnect
+            connection::preview_disconnect,
+            #[cfg(any(windows, target_os = "linux"))]
+            updates::update_offer,
+            #[cfg(any(windows, target_os = "linux"))]
+            updates::update_decision
         ])
         .setup(move |app| {
             let bundled_driver = if native_enabled {
@@ -537,6 +541,8 @@ fn main() {
                 None::<&str>,
             )?;
             let visibility = MenuItem::with_id(app, "visibility", "Show Lynn", true, None::<&str>)?;
+            let come_here =
+                MenuItem::with_id(app, "come-here", "Come here, Lynn", true, None::<&str>)?;
             let stop_sharing = MenuItem::with_id(
                 app,
                 "stop-sharing",
@@ -547,7 +553,15 @@ fn main() {
             let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
             let menu = Menu::with_items(
                 app,
-                &[&controls, &pause, &quiet, &stop_sharing, &visibility, &quit],
+                &[
+                    &controls,
+                    &pause,
+                    &quiet,
+                    &stop_sharing,
+                    &visibility,
+                    &come_here,
+                    &quit,
+                ],
             )?;
             let disconnect_browser = MenuItem::with_id(
                 app,
@@ -557,7 +571,7 @@ fn main() {
                 None::<&str>,
             )?;
             if browser_enabled {
-                menu.insert(&disconnect_browser, 5)?;
+                menu.insert(&disconnect_browser, 6)?;
             }
             let disconnect_native = MenuItem::with_id(
                 app,
@@ -567,7 +581,7 @@ fn main() {
                 None::<&str>,
             )?;
             if native_enabled {
-                menu.insert(&disconnect_native, if browser_enabled { 6 } else { 5 })?;
+                menu.insert(&disconnect_native, if browser_enabled { 7 } else { 6 })?;
             }
             #[cfg(any(windows, target_os = "linux"))]
             let update_item = MenuItem::with_id(
@@ -580,7 +594,7 @@ fn main() {
             #[cfg(any(windows, target_os = "linux"))]
             menu.insert(
                 &update_item,
-                5 + usize::from(browser_enabled) + usize::from(native_enabled),
+                6 + usize::from(browser_enabled) + usize::from(native_enabled),
             )?;
             #[cfg(any(windows, target_os = "linux"))]
             updates::start(app.handle(), update_item.clone());
@@ -641,6 +655,14 @@ fn main() {
                             let _ = show_companion(app);
                         }
                     }
+                    "come-here" => {
+                        if open_preview(app.clone()).is_ok() {
+                            if let Some(chat) = app.get_webview_window("chat") {
+                                let _ = chat.hide();
+                            }
+                            let _ = app.emit_to("companion", "come-here", ());
+                        }
+                    }
                     "stop-sharing" => window_sharing::stop(app),
                     "disconnect-browser" => {
                         let _ = disconnect_browser.set_enabled(false);
@@ -697,6 +719,10 @@ fn main() {
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
+                #[cfg(any(windows, target_os = "linux"))]
+                if window.label() == "update" {
+                    updates::cancel_offer(window.app_handle());
+                }
                 if window.label() == "companion" {
                     COMPANION_REQUESTED.store(false, Ordering::Relaxed);
                     if let Some(item) = window.try_state::<VisibilityItem>() {

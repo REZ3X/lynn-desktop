@@ -1,0 +1,6 @@
+{
+  "identifier": "updater",
+  "description": "Local release notes and update confirmation events",
+  "windows": ["update"],
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+}

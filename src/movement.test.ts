@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { advancePlacement, advanceThrow, avatarViewHeight, avoidOverflow, canGlance, chooseTarget, contain,
-  edgeTarget, gestureAmount, glanceThresholdMs, nearbyGaze, recoverPlacement, stairFoot, walkHeading, walkLegPose,
+  edgeTarget, escapeVelocity, gestureAmount, glanceThresholdMs, holdReaction, nearbyGaze, recoverPlacement, stairFoot, summonTarget, walkHeading, walkLegPose,
   walkStrideRatio } from './movement.ts';
 
 const avatar = { width: 180, height: 228 };
@@ -132,6 +132,37 @@ test('drag and throw use the work area on side-mounted and bottom taskbars', () 
   }
   assert.equal(state.velocity, null);
   assert.equal(state.position.y, limit.y);
+});
+
+test('summoning chooses a floor spot beside the pointer on either display', () => {
+  const area = { left: -1440, top: 20, right: 0, bottom: 860 };
+  const left = summonTarget({ x: -1300, y: 200 }, area, avatar);
+  const right = summonTarget({ x: -140, y: 450 }, area, avatar);
+  assert.ok(left.x > -1300 && right.x + avatar.width < -140);
+  assert.equal(left.y, area.bottom - avatar.height);
+  assert.equal(right.y, left.y);
+  assert.equal(left.perch, false);
+  const overflow = { left: -500, top: 560, right: -5, bottom: 860 };
+  const clear = summonTarget({ x: -75, y: 830 }, area, avatar, overflow);
+  assert.ok(clear.x + avatar.width <= overflow.left || clear.y + avatar.height <= overflow.top);
+  assert.deepEqual({ x: clear.x, y: clear.y }, contain(clear, area, avatar));
+});
+
+test('a long hold builds a squirm before a single escape and lands inside the work area', () => {
+  assert.deepEqual(holdReaction(2499, false), { squirm: 0, escape: false });
+  assert.deepEqual(holdReaction(3500, false), { squirm: 0.5, escape: false });
+  assert.deepEqual(holdReaction(5999, false), { squirm: 1, escape: false });
+  assert.deepEqual(holdReaction(6000, false), { squirm: 1, escape: true });
+  assert.deepEqual(holdReaction(6000, true), { squirm: 0, escape: true });
+  const point = { x: workArea.left, y: 80 };
+  let state = { position: point, velocity: escapeVelocity(point, workArea, avatar, { x: 0.8, y: 0.4 }) as { x: number; y: number } | null };
+  assert.ok(state.velocity!.x > 0);
+  for (let i = 0; i < 350 && state.velocity; i++) {
+    state = advanceThrow(state.position, state.velocity, workArea, avatar, 1 / 60);
+    assert.deepEqual(state.position, contain(state.position, workArea, avatar));
+  }
+  assert.equal(state.velocity, null);
+  assert.equal(state.position.y, workArea.bottom - avatar.height);
 });
 
 test('a gentle drop lands on the first visible window under Lynn, including a background window', () => {

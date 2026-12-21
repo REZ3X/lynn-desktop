@@ -307,3 +307,20 @@ button:focus-visible { outline: 2px solid #6b3f77; outline-offset: 4px; }
 .setup-plan summary { width: fit-content; cursor: pointer; margin-top: .25rem; font-weight: 600; }
 .setup-plan details p { margin-top: .3rem; color: #65536c; }
 .setup-preview-note { margin-top: .65rem; color: #65536c; font-size: .76rem; line-height: 1.4; }
+
+.update-panel { height: 100dvh; display: flex; flex-direction: column; background: #fcf8fb; color: #2e2137; }
+.update-header { flex: none; padding: 1.4rem 1.45rem 1.15rem; background: #eee4f0; border-bottom: 1px solid #d2bed5; }
+.update-header h1 { font: 400 2.05rem/1.1 Georgia, serif; letter-spacing: -.035em; }
+.update-version { margin-top: .5rem; font-size: .85rem; font-weight: 600; color: #60386f; }
+.update-version span { font-weight: 400; color: #65536c; }
+.update-notes { flex: 1; min-height: 0; overflow-y: auto; overflow-wrap: anywhere; padding: 1.15rem 1.45rem 1.4rem; font-size: .86rem; line-height: 1.5; }
+.update-notes:focus-visible { outline: 2px solid #825a8d; outline-offset: -3px; }
+.update-notes h2 { font-size: 1.05rem; font-weight: 650; margin: .15rem 0 .5rem; }
+.update-note-gap { height: .65rem; }
+.update-note-bullet { position: relative; padding-left: 1rem; margin: .35rem 0; }
+.update-note-bullet::before { content: '•'; position: absolute; left: .2rem; color: #a34462; }
+.update-actions { flex: none; background: #fcf8fb; border-top: 1px solid #d2bed5; padding: .85rem 1.25rem; }
+.update-actions > div { display: flex; justify-content: flex-end; gap: .5rem; align-items: center; }
+.update-later { border: 1px solid #c8b3cc; border-radius: .6rem; color: #60386f; padding: .65rem 1rem; }
+.update-later:hover { background: #eee4f0; }
+.update-error { margin: 0 0 .55rem; color: #843c52; font-size: .82rem; }

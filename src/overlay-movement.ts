@@ -4,7 +4,7 @@ import { cursorPosition, getCurrentWindow, PhysicalPosition } from '@tauri-apps/
 import { useEffect, useRef, useState } from 'react';
 import type { PointerEvent } from 'react';
 import { advancePlacement, advanceThrow, avoidOverflow, canGlance, chooseTarget, contain, edgeTarget,
-  glanceThresholdMs, nearbyGaze, recoverPlacement } from './movement.ts';
+  escapeVelocity, glanceThresholdMs, holdReaction, nearbyGaze, recoverPlacement, summonTarget } from './movement.ts';
 import type { DesktopGeometry, Gesture, Placement, Point, Rect } from './movement.ts';
 
 export const idlePose: Placement = { x: 0, y: 0, facing: 1, pose: 'idle' };
@@ -12,6 +12,7 @@ type CompanionPreferences = { paused: boolean; quiet: boolean };
 
 type Grab = {
   id: number;
+  element: HTMLButtonElement;
   grip: Point;
   initial: Promise<{ cursor: Point; position: Point }>;
   last: { cursor: Point; time: number } | null;
@@ -47,6 +48,8 @@ export function useOverlayMovement(chatEnabled: boolean) {
     let restUntil = 0;
     let perchIndex = 0;
     let requestedSpotAt: number | null = null;
+    let summonAt: number | null = null;
+    let summon: { cursor: Point; area: Rect } | null = null;
     let target: Parameters<typeof advancePlacement>[1] | null = null;
     let edgeApproach: 1 | -1 | null = null;
     let groundTrips = 0;
@@ -71,12 +74,30 @@ export function useOverlayMovement(chatEnabled: boolean) {
       if (preferences.quiet) setGlance(null);
     });
     const spotSubscription = listen('find-another-spot', () => {
+      summonAt = null;
+      summon = null;
       perchIndex += 1;
       requestedSpotAt = performance.now() + 9500;
       target = null;
       edgeApproach = null;
       restUntil = 0;
     });
+    const summonSubscription = listen('come-here', () => {
+      // Let the tray menu close and give the user time to move the pointer.
+      summonAt = performance.now() + 1200;
+      summon = null;
+    });
+
+    const clearGrab = async (current: Grab) => {
+      if (grab.current !== current) return;
+      grab.current = null;
+      setGrabbing(false);
+      try {
+        if (current.element.hasPointerCapture(current.id)) current.element.releasePointerCapture(current.id);
+      } finally {
+        await invoke('companion_grip', { grabbed: false });
+      }
+    };
 
     const tick = async () => {
       const now = performance.now();
@@ -95,15 +116,15 @@ export function useOverlayMovement(chatEnabled: boolean) {
           if (!shown) {
             velocity = null;
             requestedSpotAt = null;
+            summon = null;
+            if (summonAt !== null && now > summonAt + 5000) summonAt = null;
             target = null;
             edgeApproach = null;
             setGlance(null);
             nextCommentAt = now + commentDelay();
             if (currentGrab) {
               await currentGrab.initial.catch(() => {});
-              grab.current = null;
-              setGrabbing(false);
-              await invoke('companion_grip', { grabbed: false });
+              await clearGrab(currentGrab);
             }
             return;
           }
@@ -129,6 +150,25 @@ export function useOverlayMovement(chatEnabled: boolean) {
           foregroundKey = key;
         }
         if (!running || !shown) return;
+        if (summonAt !== null && now >= summonAt && !grab.current) {
+          const request = summonAt;
+          const [destination, cursor] = await Promise.all([
+            invoke<DesktopGeometry | null>('desktop_geometry', { underCursor: true }), cursorPosition(),
+          ]);
+          if (summonAt === request && !grab.current) {
+            summonAt = null;
+            if (destination) {
+              summon = { cursor, area: destination.workArea };
+              velocity = null;
+              landedOn = null;
+              unsupportedAt = null;
+              dropFromTop = undefined;
+              requestedSpotAt = null;
+              target = null;
+              edgeApproach = null;
+            }
+          }
+        }
         const roamingPaused = preferences.paused || preferences.quiet || geometry?.chatOpen;
         const area = geometry && (geometry.companionArea ?? geometry.workArea);
         const safeArea = area && placement ? avoidOverflow(placement, area, size, geometry?.overflow) : area;
@@ -147,6 +187,8 @@ export function useOverlayMovement(chatEnabled: boolean) {
         if (currentGrab && geometry) {
           velocity = null;
           requestedSpotAt = null;
+          summonAt = null;
+          summon = null;
           target = null;
           edgeApproach = null;
           const { cursor: anchor, position } = await currentGrab.initial;
@@ -155,6 +197,7 @@ export function useOverlayMovement(chatEnabled: boolean) {
           const dy = cursor.y - anchor.y;
           currentGrab.moved ||= Math.hypot(dx, dy) > 5
             || (!currentGrab.released && now - currentGrab.started >= 175);
+          const reaction = holdReaction(now - currentGrab.started, reduced.matches);
           if (currentGrab.moved) {
             landedOn = null;
             unsupportedAt = null;
@@ -166,6 +209,7 @@ export function useOverlayMovement(chatEnabled: boolean) {
             next = { ...point, pose: reduced.matches ? 'idle' : 'held', stride: placement?.stride,
               facing: dx < -5 ? -1 : dx > 5 ? 1 : (placement?.facing ?? 1),
               grip: reduced.matches ? undefined : currentGrab.grip,
+              squirm: reaction.squirm,
               pull: Math.max(-1, Math.min(1, -currentGrab.velocity.x / (size.width * 4))) };
             const last = currentGrab.last;
             if (last) {
@@ -182,16 +226,34 @@ export function useOverlayMovement(chatEnabled: boolean) {
             }
           }
           currentGrab.last = { cursor, time: now };
-          if (currentGrab.released) {
+          const escaped = currentGrab.moved && !currentGrab.released && reaction.escape;
+          if (escaped && next && workArea) {
+            suppressClick.current = true;
+            velocity = escapeVelocity(next, workArea, size, currentGrab.grip);
+            next = { ...next, pose: reduced.matches ? 'idle' : 'toss', grip: undefined, squirm: undefined, pull: undefined };
+            nextRead = 0;
+            await clearGrab(currentGrab);
+          } else if (currentGrab.released) {
             if (currentGrab.moved) {
               velocity = !currentGrab.canceled && now - currentGrab.lastMotion < 110
                 ? currentGrab.velocity : { x: 0, y: 0 };
-              if (next) next = { ...next, pose: reduced.matches ? 'idle' : 'toss', grip: undefined };
+              if (next) next = { ...next, pose: reduced.matches ? 'idle' : 'toss', grip: undefined, squirm: undefined };
               nextRead = 0;
             }
-            grab.current = null;
-            setGrabbing(false);
-            await invoke('companion_grip', { grabbed: false });
+            await clearGrab(currentGrab);
+          }
+        } else if (summon && placement && geometry) {
+          const center = { x: placement.x + size.width / 2, y: placement.y + size.height / 2 };
+          const onDisplay = center.x >= summon.area.left && center.x < summon.area.right
+            && center.y >= summon.area.top && center.y < summon.area.bottom;
+          const destination = summonTarget(summon.cursor, onDisplay ? area ?? summon.area : summon.area, size, geometry.overflow);
+          // A different display can have a gap or another scaling factor.
+          // Arrive inside that display directly instead of crossing its boundary.
+          next = advancePlacement(placement, destination, size, dt, reduced.matches || !onDisplay);
+          if (next.x === destination.x && next.y === destination.y) {
+            summon = null;
+            restUntil = now + 12000;
+            nextRead = 0;
           }
         } else if (geometry?.chatOpen && safeArea && placement) {
           const floor = contain({ x: placement.x, y: safeArea.bottom }, safeArea, size);
@@ -308,14 +370,12 @@ export function useOverlayMovement(chatEnabled: boolean) {
         if (running && next !== placement && (!placement || placement.pose !== next.pose
           || placement.facing !== next.facing || placement.stride !== next.stride
           || placement.descending !== next.descending || placement.pull !== next.pull
-          || placement.grip !== next.grip || gazeChanged)) setMotion(next);
+          || placement.grip !== next.grip || placement.squirm !== next.squirm || gazeChanged)) setMotion(next);
         placement = next;
       } catch (error) {
         console.error('Could not position Lynn', error);
         if (currentGrab && grab.current === currentGrab) {
-          grab.current = null;
-          setGrabbing(false);
-          void invoke('companion_grip', { grabbed: false }).catch(console.error);
+          void clearGrab(currentGrab).catch(console.error);
         }
         nextRead = now + 1000;
       } finally {
@@ -333,6 +393,7 @@ export function useOverlayMovement(chatEnabled: boolean) {
       clearTimeout(timeout);
       void subscription.then(stop => stop()).catch(console.error);
       void spotSubscription.then(stop => stop()).catch(console.error);
+      void summonSubscription.then(stop => stop()).catch(console.error);
       if (grab.current) void invoke('companion_grip', { grabbed: false }).catch(console.error);
     };
   }, []);
@@ -350,7 +411,7 @@ export function useOverlayMovement(chatEnabled: boolean) {
     ]).then(([cursor, position]) => ({ cursor, position }));
     void initial.catch(() => {}); // The movement loop owns reporting and recovery.
     grab.current = {
-      id: event.pointerId, grip, initial, last: null, velocity: { x: 0, y: 0 }, lastMotion: 0, started: performance.now(),
+      id: event.pointerId, element: event.currentTarget, grip, initial, last: null, velocity: { x: 0, y: 0 }, lastMotion: 0, started: performance.now(),
       screenStart: { x: event.screenX, y: event.screenY },
       released: false, canceled: false, moved: false,
     };

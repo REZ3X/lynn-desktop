@@ -1,8 +1,11 @@
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{mpsc, Mutex};
 use std::time::Duration;
-use tauri::{menu::MenuItem, AppHandle, Manager, Wry};
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
+use tauri::{
+    menu::MenuItem, AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+    Wry,
+};
+use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_updater::UpdaterExt;
 
@@ -14,6 +17,112 @@ const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 struct UpdateState {
     checking: AtomicBool,
     notified_version: Mutex<Option<String>>,
+    offer: Mutex<Option<PendingOffer>>,
+}
+
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateOffer {
+    id: String,
+    version: String,
+    current_version: String,
+    notes: String,
+}
+
+struct PendingOffer {
+    details: UpdateOffer,
+    decision: mpsc::Sender<bool>,
+}
+
+#[tauri::command]
+pub fn update_offer(window: WebviewWindow) -> Result<Option<UpdateOffer>, String> {
+    if window.label() != "update" {
+        return Err("Open Lynn’s update window.".into());
+    }
+    let Some(state) = window.try_state::<UpdateState>() else {
+        return Ok(None);
+    };
+    let offer = state.offer.lock().map_err(|e| e.to_string())?;
+    Ok(offer.as_ref().map(|offer| offer.details.clone()))
+}
+
+#[tauri::command]
+pub fn update_decision(window: WebviewWindow, id: String, install: bool) -> Result<(), String> {
+    if window.label() != "update" {
+        return Err("Open Lynn’s update window.".into());
+    }
+    let state = window
+        .try_state::<UpdateState>()
+        .ok_or("This update offer has expired.")?;
+    let mut pending = state.offer.lock().map_err(|e| e.to_string())?;
+    if pending.as_ref().is_none_or(|offer| offer.details.id != id) {
+        return Err("This update offer has expired.".into());
+    }
+    let offer = pending.take().unwrap();
+    drop(pending);
+    let _ = window.hide();
+    offer
+        .decision
+        .send(install)
+        .map_err(|_| "This update offer has expired.".into())
+}
+
+pub fn cancel_offer(app: &AppHandle) {
+    let Some(state) = app.try_state::<UpdateState>() else {
+        return;
+    };
+    if let Ok(mut pending) = state.offer.lock() {
+        if let Some(offer) = pending.take() {
+            let _ = offer.decision.send(false);
+        }
+    };
+}
+
+async fn confirm_update(
+    app: &AppHandle,
+    update: &tauri_plugin_updater::Update,
+) -> Result<bool, String> {
+    let window = match app.get_webview_window("update") {
+        Some(window) => window,
+        None => WebviewWindowBuilder::new(app, "update", WebviewUrl::App("index.html".into()))
+            .title("Lynn update")
+            .inner_size(460.0, 490.0)
+            .min_inner_size(340.0, 300.0)
+            .center()
+            .visible(false)
+            .build()
+            .map_err(|e| e.to_string())?,
+    };
+    let details = UpdateOffer {
+        id: uuid::Uuid::new_v4().to_string(),
+        version: update.version.clone(),
+        current_version: update.current_version.clone(),
+        notes: update
+            .body
+            .as_deref()
+            .unwrap_or_default()
+            .chars()
+            .take(40_000)
+            .collect(),
+    };
+    let (decision, response) = mpsc::channel();
+    let state = app.state::<UpdateState>();
+    *state.offer.lock().map_err(|e| e.to_string())? = Some(PendingOffer {
+        details: details.clone(),
+        decision,
+    });
+    if let Err(error) = window
+        .emit("update-offer", &details)
+        .and_then(|_| window.show())
+        .and_then(|_| window.set_focus())
+    {
+        cancel_offer(app);
+        let _ = window.hide();
+        return Err(error.to_string());
+    }
+    tauri::async_runtime::spawn_blocking(move || response.recv().unwrap_or(false))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 pub fn start(app: &AppHandle, item: MenuItem<Wry>) {
@@ -107,20 +216,7 @@ async fn run_check(app: &AppHandle, item: &MenuItem<Wry>, manual: bool) -> Resul
         return Ok(());
     }
 
-    let dialog = app
-        .dialog()
-        .message(format!(
-            "Lynn {version} is available. Download the update and restart Lynn?"
-        ))
-        .title("Lynn update")
-        .buttons(MessageDialogButtons::OkCancelCustom(
-            "Download and restart".into(),
-            "Later".into(),
-        ));
-    let confirmed = tauri::async_runtime::spawn_blocking(move || dialog.blocking_show())
-        .await
-        .map_err(|e| e.to_string())?;
-    if !confirmed {
+    if !confirm_update(app, &update).await? {
         return Ok(());
     }
 

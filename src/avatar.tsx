@@ -7,7 +7,7 @@ import type { VRM } from '@pixiv/three-vrm';
 import { avatarViewHeight, gestureAmount, stairFoot, walkHeading, walkLegPose } from './movement.ts';
 import type { Gesture, Placement, Point } from './movement.ts';
 
-type Motion = Pick<Placement, 'pose' | 'facing' | 'stride' | 'descending' | 'gaze' | 'pull' | 'grip'>;
+type Motion = Pick<Placement, 'pose' | 'facing' | 'stride' | 'descending' | 'gaze' | 'pull' | 'grip' | 'squirm'>;
 type Limb = { upper: number; lower: number };
 type WalkRig = { left: Limb; right: Limb; scale: number };
 
@@ -38,6 +38,8 @@ function animate(vrm: VRM, motion: Motion, elapsed: number, poseSeconds: number,
   const step = (pose === 'walk' || climbing || rope) && !reduced ? stride * 0.41 : 0;
   const seated = pose === 'perch';
   const held = pose === 'held' && !reduced;
+  const squirm = held ? motion.squirm ?? 0 : 0;
+  const wriggle = Math.sin(elapsed * 15) * squirm;
   const tossed = pose === 'toss' && !reduced;
   const impact = pose === 'land' && !reduced
     ? Math.sin(Math.PI * MathUtils.clamp(poseSeconds / 0.32, 0, 1)) : 0;
@@ -52,12 +54,12 @@ function animate(vrm: VRM, motion: Motion, elapsed: number, poseSeconds: number,
   const leftLift = Math.max(0, step / 0.41);
   const rightLift = Math.max(0, -step / 0.41);
   const leg = (swing: number, lift: number, side: 1 | -1) => {
-    if (held) return bend * tuck * (side === 1 ? 1 : 0.64);
+    if (held) return bend * (tuck * (side === 1 ? 1 : 0.64) + wriggle * side * 0.24);
     if (tossed) return bend * (side === 1 ? 0.45 : 0.18);
     if (gripping) return bend * (swing + 0.38 * lift + 0.32);
     return swing + bend * impact * 0.44;
   };
-  const knee = (lift: number, side: 1 | -1) => -bend * (held ? tuck * (side === 1 ? 1.16 : 0.94)
+  const knee = (lift: number, side: 1 | -1) => -bend * (held ? tuck * (side === 1 ? 1.16 : 0.94) - wriggle * side * 0.18
     : tossed ? 0.35 : kneeLift * lift + (hanging ? 0.42 : 0) + impact * 0.84);
   let walkDrop = 0;
   const walking = pose === 'walk' && !reduced && walkRig;
@@ -104,13 +106,13 @@ function animate(vrm: VRM, motion: Motion, elapsed: number, poseSeconds: number,
     bone('leftLowerArm', startled ? -0.46 : -0.53);
     bone('rightLowerArm', startled ? -0.46 : -0.53);
   } else {
-    bone('leftUpperArm', MathUtils.lerp(held ? 0.38 * bend : tossed ? 0.19 : -step * 0.8, 0.12, brace), MathUtils.lerp(tossed ? 0.72 : held ? 0.95 : 1.24 - impact * 0.36, 1.16, brace));
-    bone('rightUpperArm', MathUtils.lerp(held ? 0.16 * bend : tossed ? -0.18 : step * 0.8, -0.24, brace), MathUtils.lerp(tossed ? -0.78 : held ? -0.68 : -1.24 + impact * 0.36, -1.3, brace));
-    bone('leftLowerArm', held ? -0.43 : -0.09);
-    bone('rightLowerArm', MathUtils.lerp(held ? -0.65 : tossed ? -0.35 : -0.09, -0.26, brace));
+    bone('leftUpperArm', MathUtils.lerp(held ? (0.38 + 0.28 * wriggle) * bend : tossed ? 0.19 : -step * 0.8, 0.12, brace), MathUtils.lerp(tossed ? 0.72 : held ? 0.95 - 0.22 * wriggle : 1.24 - impact * 0.36, 1.16, brace));
+    bone('rightUpperArm', MathUtils.lerp(held ? (0.16 - 0.28 * wriggle) * bend : tossed ? -0.18 : step * 0.8, -0.24, brace), MathUtils.lerp(tossed ? -0.78 : held ? -0.68 - 0.22 * wriggle : -1.24 + impact * 0.36, -1.3, brace));
+    bone('leftLowerArm', held ? -0.43 - 0.22 * wriggle : -0.09);
+    bone('rightLowerArm', MathUtils.lerp(held ? -0.65 + 0.22 * wriggle : tossed ? -0.35 : -0.09, -0.26, brace));
   }
   const gaze = reduced ? undefined : motion.gaze;
-  bone('head', (0.16 * lift - (gaze?.y ?? 0) * 0.21 - impact * 0.12
+  bone('head', (0.16 * lift - (gaze?.y ?? 0) * 0.21 - impact * 0.12 + 0.14 * squirm
     - (climbing && descending ? 0.25 : 0) - shy * 0.24 - (startled ? 0.37 : 0)) * bend,
     0.19 * tilt + (held ? (motion.pull ?? 0) * -0.13 : 0) - shy * 0.1,
     -0.3 * tilt + (gaze?.x ?? 0) * 0.43 - shy * 0.24);
@@ -121,13 +123,13 @@ function animate(vrm: VRM, motion: Motion, elapsed: number, poseSeconds: number,
     : seated ? facing * 0.76 : held ? facing * 0.55 : tossed ? facing * 0.42 : 0.12;
   vrm.scene.rotation.y = MathUtils.damp(vrm.scene.rotation.y, turn, 9, delta);
   vrm.scene.rotation.z = MathUtils.damp(vrm.scene.rotation.z,
-    held ? 0.21 + (motion.pull ?? 0) * 0.25 : gripping ? facing * -0.16 : 0, 10, delta);
+    held ? 0.21 + (motion.pull ?? 0) * 0.25 + 0.22 * wriggle : gripping ? facing * -0.16 : 0, 10, delta);
   vrm.scene.position.x = MathUtils.damp(vrm.scene.position.x, gripping ? -bend * facing * 0.38 : 0, 12, delta);
   const weightShift = climbing ? (descending ? -0.065 : 0.1) * (0.5 - 0.5 * Math.cos(phase * 2)) : Math.abs(step) * 0.06;
   vrm.scene.position.y = MathUtils.damp(vrm.scene.position.y,
     -0.25 * seat + (walking ? -walkDrop : weightShift)
       + 0.025 * lift + tuck * 0.13 - impact * 0.18, 10, delta);
-  vrm.expressionManager?.setValue('angry', annoyed * 0.74);
+  vrm.expressionManager?.setValue('angry', Math.max(annoyed * 0.74, squirm * 0.72));
   vrm.expressionManager?.setValue('happy', Math.max(shy * 0.35, delighted * 0.82));
   vrm.expressionManager?.setValue('aa', startled ? 0.48 : 0);
   vrm.update(delta);

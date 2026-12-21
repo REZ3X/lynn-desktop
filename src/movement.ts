@@ -4,7 +4,7 @@ export type DesktopGeometry = { workArea: Rect; foreground: Rect | null; compani
 export type Size = { width: number; height: number };
 export type Pose = 'idle' | 'walk' | 'climb' | 'rope' | 'hang' | 'perch' | 'held' | 'toss' | 'land' | 'startled';
 export type Placement = { x: number; y: number; pose: Pose; facing: 1 | -1;
-  speed?: number; stride?: number; descending?: boolean; gaze?: Point; pull?: number; grip?: Point };
+  speed?: number; stride?: number; descending?: boolean; gaze?: Point; pull?: number; grip?: Point; squirm?: number };
 export type Point = { x: number; y: number };
 export type Gesture = { kind: 'tap' | 'glance' | 'shy' | 'annoyed' | 'delighted'; at: number };
 
@@ -96,6 +96,28 @@ export function avoidOverflow(position: Point, area: Rect, avatar: Size, overflo
     }
   }
   return suitable;
+}
+
+export function summonTarget(cursor: Point, area: Rect, avatar: Size, overflow?: Rect | null) {
+  const gap = Math.round(avatar.width * 0.12);
+  const wanted = {
+    x: cursor.x < (area.left + area.right) / 2 ? cursor.x + gap : cursor.x - avatar.width - gap,
+    y: area.bottom - avatar.height,
+  };
+  const safe = avoidOverflow(wanted, area, avatar, overflow);
+  return { ...contain({ x: wanted.x, y: safe.bottom - avatar.height }, safe, avatar), perch: false };
+}
+
+export function holdReaction(elapsedMs: number, reducedMotion: boolean) {
+  return { squirm: reducedMotion ? 0 : clamp((elapsedMs - 2500) / 2000, 0, 1), escape: elapsedMs >= 6000 };
+}
+
+export function escapeVelocity(position: Point, area: Rect, avatar: Size, grip: Point): Point {
+  const left = position.x - area.left;
+  const right = area.right - position.x - avatar.width;
+  const preferLeft = grip.x > 0.5;
+  const direction = (preferLeft && left >= avatar.width * 0.25) || right < avatar.width * 0.25 ? -1 : 1;
+  return { x: direction * avatar.width * 1.45, y: -avatar.height * 0.35 };
 }
 
 export function chooseTarget(geometry: DesktopGeometry, avatar: Size, now: number, perchIndex = 0) {
