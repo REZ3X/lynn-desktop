@@ -2,6 +2,10 @@ use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
 use std::time::{Duration, Instant};
 
 const MAX_LINE: u64 = 1024 * 1024;
@@ -13,6 +17,7 @@ pub struct Client {
     input: Option<ChildStdin>,
     output: Receiver<Value>,
     next_id: u64,
+    cancellation: Option<Arc<AtomicBool>>,
 }
 
 impl Client {
@@ -56,6 +61,7 @@ impl Client {
             input,
             output,
             next_id: 1,
+            cancellation: None,
         };
         let capabilities = client.request(
             "initialize",
@@ -83,7 +89,20 @@ impl Client {
         Ok(client)
     }
 
+    pub fn set_cancellation(&mut self, token: Option<Arc<AtomicBool>>) {
+        self.cancellation = token;
+    }
+
+    fn cancelled(&self) -> bool {
+        self.cancellation
+            .as_ref()
+            .is_some_and(|token| token.load(Ordering::Acquire))
+    }
+
     pub fn request(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        if self.cancelled() {
+            return Err("The task was stopped.".into());
+        }
         let id = self.next_id;
         self.next_id += 1;
         self.write(&json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))?;
@@ -92,15 +111,24 @@ impl Client {
             let remaining = deadline
                 .checked_duration_since(Instant::now())
                 .ok_or_else(|| format!("{} timed out.", self.name))?;
-            let frame = self
-                .output
-                .recv_timeout(remaining)
-                .map_err(|error| match error {
-                    mpsc::RecvTimeoutError::Timeout => format!("{} timed out.", self.name),
-                    mpsc::RecvTimeoutError::Disconnected => {
-                        format!("The {} connection closed.", self.name)
-                    }
-                })?;
+            if self.cancelled() {
+                return Err("The task was stopped.".into());
+            }
+            let poll = if self.cancellation.is_some() {
+                remaining.min(Duration::from_millis(100))
+            } else {
+                remaining
+            };
+            let frame = match self.output.recv_timeout(poll) {
+                Ok(frame) => frame,
+                Err(mpsc::RecvTimeoutError::Timeout) if poll < remaining => continue,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    return Err(format!("{} timed out.", self.name))
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(format!("The {} connection closed.", self.name))
+                }
+            };
             if frame["id"] != id {
                 continue;
             }

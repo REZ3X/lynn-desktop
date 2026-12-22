@@ -10,6 +10,7 @@ Lynn is a desktop companion with one character, one local conversation and a tra
 | [Design and character](docs/design.md) | How Lynn moves, speaks and looks |
 | [Architecture](docs/architecture.md) | Native windows, Sign in with ChatGPT, local data and tool authorization |
 | [Development plan](docs/development.md) | Build order and evidence for each milestone |
+| [0.2.x agent harness roadmap](docs/harness-0.2.md) | Current agent runtime, planning, Chibi Lynn sub-agents, permissions, and release milestones |
 
 ## Working rules
 

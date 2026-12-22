@@ -1,10 +1,10 @@
 use crate::browser_action::BrowserAction;
 use crate::mcp_client::Client;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Mutex;
+use std::sync::{atomic::AtomicBool, Arc, Mutex};
 use std::time::{Duration, Instant};
 use url::Url;
 
@@ -20,6 +20,15 @@ const SEARCH_RESULT: &str = r#"() => {
             /^[\w-]{11}$/.test(url.searchParams.get("v") ?? "")) return url.href;
     }
     return null;
+}"#;
+const SEARCH_CANDIDATES: &str = r#"() => {
+    if (location.origin !== "https://www.youtube.com" || location.pathname !== "/results") return [];
+    return [...document.querySelectorAll('ytd-video-renderer a#video-title[href]')].slice(0, 10).flatMap(link => {
+        const url = new URL(link.href);
+        const id = url.searchParams.get("v");
+        return url.origin === location.origin && url.pathname === "/watch" && /^[\w-]{11}$/.test(id ?? "")
+            ? [{id, title: (link.textContent ?? "").trim().slice(0, 240)}] : [];
+    });
 }"#;
 const MEDIA: &str = r##"() => {
     const player = document.querySelector("#movie_player");
@@ -114,6 +123,65 @@ impl Browser {
         }))))
     }
 
+    pub fn available(&self) -> bool {
+        self.0.lock().is_ok_and(|state| state.is_some())
+    }
+
+    pub fn search_candidates(
+        &self,
+        data: &Path,
+        query: &str,
+        cancellation: Arc<AtomicBool>,
+    ) -> Result<Vec<Candidate>, String> {
+        let action = crate::browser_action::entertainment_search(
+            crate::browser_action::Service::YouTube,
+            query,
+        )
+        .ok_or("Invalid YouTube search.")?;
+        let url = action
+            .youtube_destination()
+            .ok_or("Invalid YouTube destination.")?;
+        self.run_task(data, cancellation, |session| {
+            session.search_candidates(&url)
+        })
+        .ok_or_else(|| "Connect Playwright MCP for YouTube search.".to_owned())?
+    }
+
+    pub fn task_open(
+        &self,
+        data: &Path,
+        action: &BrowserAction,
+        cancellation: Arc<AtomicBool>,
+    ) -> Option<Result<Outcome, String>> {
+        let url = action.youtube_destination()?;
+        self.run_task(data, cancellation, |session| {
+            session.open(&url, action.requests_playback())
+        })
+    }
+
+    pub fn task_focus(
+        &self,
+        data: &Path,
+        title: &str,
+        cancellation: Arc<AtomicBool>,
+    ) -> Option<Result<Outcome, String>> {
+        self.run_task(data, cancellation, |session| session.focus(title))
+    }
+
+    fn run_task<T>(
+        &self,
+        data: &Path,
+        cancellation: Arc<AtomicBool>,
+        operation: impl FnOnce(&mut Session) -> Result<T, String>,
+    ) -> Option<Result<T, String>> {
+        self.run(data, |session| {
+            session.client.set_cancellation(Some(cancellation));
+            let result = operation(session);
+            session.client.set_cancellation(None);
+            result
+        })
+    }
+
     pub fn disconnect(&self) {
         if let Ok(mut browser) = self.0.lock() {
             *browser = None;
@@ -160,6 +228,13 @@ impl Browser {
 pub struct Outcome {
     pub reply: String,
     pub video_id: Option<String>,
+    pub verified: bool,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+pub struct Candidate {
+    pub id: String,
+    pub title: String,
 }
 
 #[derive(Deserialize)]
@@ -354,10 +429,11 @@ impl Session {
             return Ok(Outcome {
                 reply: format!("I couldn’t find that YouTube tab in {}.", self.browser_name),
                 video_id: None,
+                verified: false,
             });
         };
         if matches.next().is_some() {
-            return Ok(Outcome { reply: format!("There’s more than one matching YouTube tab in {}. Ask me to switch to YouTube and name the video.", self.browser_name), video_id: None });
+            return Ok(Outcome { reply: format!("There’s more than one matching YouTube tab in {}. Ask me to switch to YouTube and name the video.", self.browser_name), video_id: None, verified: false });
         }
         self.tool("browser_tabs", json!({"action":"select","index":tab.index}))?;
         let page: Page = self.evaluate(PAGE)?;
@@ -371,7 +447,40 @@ impl Session {
                 self.browser_name,
             ),
             video_id: None,
+            verified: true,
         })
+    }
+
+    fn search_candidates(&mut self, url: &Url) -> Result<Vec<Candidate>, String> {
+        self.select(url)?;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let page: Page = self.evaluate(PAGE)?;
+            if parse_youtube(&page.url).is_none_or(|current| !same_page(&current, url)) {
+                return Err("The YouTube search tab changed.".into());
+            }
+            let candidates: Vec<Candidate> = self.evaluate(SEARCH_CANDIDATES)?;
+            let candidates = candidates
+                .into_iter()
+                .filter(|candidate| {
+                    candidate.id.len() == 11
+                        && candidate
+                            .id
+                            .bytes()
+                            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+                        && !candidate.title.trim().is_empty()
+                })
+                .take(10)
+                .map(|mut candidate| {
+                    candidate.title = crate::entertainment::clean_label(&candidate.title);
+                    candidate
+                })
+                .collect::<Vec<_>>();
+            if !candidates.is_empty() || Instant::now() >= deadline {
+                return Ok(candidates);
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
     }
 
     fn open(&mut self, url: &Url, play: bool) -> Result<Outcome, String> {
@@ -400,6 +509,7 @@ impl Session {
                             "I opened YouTube search, but couldn’t find a playable video result."
                                 .into(),
                         video_id: None,
+                        verified: false,
                     });
                 }
                 std::thread::sleep(Duration::from_millis(300));
@@ -407,8 +517,10 @@ impl Session {
         }
 
         let browser_name = self.browser_name;
+        let mut verified = !play;
         let reply = if let Some(id) = video.as_deref().filter(|_| play) {
             let playback = self.verify_playback(id);
+            verified = matches!(playback, Playback::Confirmed);
             let current = self.evaluate::<Page>(PAGE).ok().filter(|current| {
                 parse_youtube(&current.url).as_ref().and_then(video_id) == Some(id)
             });
@@ -430,6 +542,7 @@ impl Session {
         Ok(Outcome {
             reply,
             video_id: video,
+            verified,
         })
     }
 
@@ -611,11 +724,7 @@ mod tests {
         assert!(!open.requests_playback());
     }
 
-    #[test]
-    #[ignore = "requires the pinned Playwright MCP package and Chromium"]
-    fn real_mcp_search_select_and_verify_a_playing_video() {
-        let profile = tempfile::tempdir().unwrap();
-        let mut session = real_session(profile.path());
+    fn install_controlled_pages(session: &mut Session) {
         // Serve controlled pages inside the real, dedicated Playwright profile.
         // The player uses a live media stream so the browser's clock must advance.
         let fixture = r#"async page => {
@@ -644,6 +753,97 @@ mod tests {
         session
             .tool("browser_run_code_unsafe", json!({"code":fixture}))
             .unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires actual Playwright MCP, Chromium, Cua Driver and the Qt native window fixture"]
+    fn real_agent_loop_uses_browser_observations_and_approved_native_actions() {
+        use crate::agent_controller::Controller;
+        use crate::agent_runtime::{self, Call, Effect, ModelStep, Registry, Run, Status, Tool};
+        use crate::native_app_driver::NativeAppDriver;
+        let profile = tempfile::tempdir().unwrap();
+        let mut session = real_session(profile.path());
+        install_controlled_pages(&mut session);
+        let browser = Browser::enabled(
+            std::env::var_os("LYNN_TEST_MCP_CLI").unwrap().into(),
+            Mode::Dedicated,
+        )
+        .unwrap();
+        browser.0.lock().unwrap().as_mut().unwrap().session = Some(session);
+        let driver = PathBuf::from(std::env::var_os("LYNN_TEST_CUA_DRIVER").unwrap());
+        let native = NativeAppDriver::enabled(&driver, None).unwrap();
+        let registry = Registry::new([
+            Tool::SearchYoutube,
+            Tool::PlayYoutube,
+            Tool::FindWindows,
+            Tool::InspectWindow,
+            Tool::ClickWindow,
+        ]);
+        let controller = Controller::default();
+        let mut run = Run::new(
+            1,
+            "Play the fixture tutorial and click Apply in the Lynn test fixture.".into(),
+        );
+        let task = run.id.clone();
+        let _lease = controller.begin("integration-fixture", &run).unwrap();
+        let allowed = || controller.allowed(&task);
+        let mut model_calls = 0;
+        let mut approvals = Vec::new();
+        agent_runtime::execute(&mut run,&registry,allowed,|_,previous|{
+            model_calls+=1;
+            let (name,arguments)=match model_calls {
+                1=>("plan",json!({"reason":"Two outcomes","steps":[{"description":"Verify playback","expected_result":"Playback advances","after":[]},{"description":"Activate Apply","expected_result":"Control activated","after":["Verify playback"]}]})),
+                2=>("search_youtube",json!({"query":"Lynn Pilot Clip"})),
+                3=>{let previous=previous.unwrap();assert_eq!(previous.result.effect,Effect::Verified);
+                    ("play_youtube",json!({"video_id":previous.result.data[0]["id"]}))},
+                4=>{let previous=previous.unwrap();assert_eq!(previous.result.effect,Effect::Verified,"{}",previous.result.summary);("complete_step",json!({"step":1,"evidence":2}))},
+                5=>("find_windows",json!({"query":"Lynn test fixture"})),
+                6=>{let previous=previous.unwrap();assert_eq!(previous.result.effect,Effect::Verified);
+                    ("inspect_window",json!({"window":previous.result.data[0]}))},
+                7=>{assert!(previous.unwrap().result.summary.contains("Apply"));
+                    ("click_window",json!({"window":"Lynn test fixture","control":"Apply"}))},
+                8=>{let previous=previous.unwrap();assert!(matches!(previous.result.effect,Effect::Verified|Effect::Unverified));
+                    // Independent observation from the controlled application verifies the click even if accessibility delivery is uncertain.
+                    let path=PathBuf::from(std::env::var_os("LYNN_TEST_NATIVE_EFFECT").unwrap());
+                    assert_eq!(std::fs::read_to_string(path).unwrap(),"applied");
+                    let effect=previous.result.effect;
+                    if effect==Effect::Verified {("complete_step",json!({"step":2,"evidence":5}))}
+                    else {("finish",json!({"summary":"Playback verified and click delivered; accessibility effect was uncertain.","status":"partial"}))}
+                }
+                _=>("finish",json!({"summary":"Playback and native click verified.","status":"completed"})),
+            };
+            Ok(ModelStep::Call(Call{id:model_calls.to_string(),name:name.into(),arguments,wire:Value::Null}))
+        },|action,run,save|crate::agent_tools::perform_with(&controller,&native,&browser,profile.path(),action,run,&allowed,save),|state|{
+            controller.publish(state)?;
+            if let Some(approval)=&state.approval {
+                if !approvals.contains(&approval.id) {
+                    approvals.push(approval.id.clone());
+                    controller.decide("integration-fixture",&state.id,&approval.id,true)?;
+                }
+            }
+            Ok(())
+        }).unwrap();
+        assert_eq!(approvals.len(), 5);
+        assert_eq!(run.records.len(), 5);
+        assert!(
+            matches!(run.status, Status::Succeeded | Status::Partial),
+            "{}",
+            run.report()
+        );
+        assert_eq!(
+            run.records[1].observation.as_ref().unwrap().effect,
+            Effect::Verified
+        );
+        browser.disconnect();
+        native.disconnect();
+    }
+
+    #[test]
+    #[ignore = "requires the pinned Playwright MCP package and Chromium"]
+    fn real_mcp_search_select_and_verify_a_playing_video() {
+        let profile = tempfile::tempdir().unwrap();
+        let mut session = real_session(profile.path());
+        install_controlled_pages(&mut session);
         let video = parse_youtube("https://www.youtube.com/watch?v=abcdef12345").unwrap();
         let decoy = parse_youtube("https://www.youtube.com/watch?v=zzzzzzzzzzz").unwrap();
         session.open(&video, false).unwrap();

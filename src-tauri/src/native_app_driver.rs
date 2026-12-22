@@ -3,7 +3,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Mutex;
+use std::sync::{atomic::AtomicBool, Arc, Mutex};
 use std::time::Duration;
 
 const TOOLS: [&str; 3] = ["list_windows", "get_window_state", "click"];
@@ -201,6 +201,72 @@ impl NativeAppDriver {
         }))))
     }
 
+    pub fn available(&self) -> bool {
+        self.0
+            .lock()
+            .is_ok_and(|state| matches!(*state, State::Connected(_)))
+    }
+
+    pub fn find_windows(
+        &self,
+        query: &str,
+        cancellation: Arc<AtomicBool>,
+    ) -> Result<Vec<String>, String> {
+        self.with_config(|config| {
+            let list = config.session(
+                &["list_windows"],
+                json!({"desktop":{"display":true}}),
+                |client| {
+                    client.set_cancellation(Some(cancellation));
+                    read_windows(client, json!({"on_screen_only":true}))
+                },
+            )?;
+            let query = query.to_lowercase();
+            Ok(list
+                .windows
+                .into_iter()
+                .filter(|window| {
+                    window.pid > 0
+                        && window.pid != std::process::id()
+                        && window.window_id > 0
+                        && window.on_screen
+                        && !window.title.trim().is_empty()
+                        && (window.title.to_lowercase().contains(&query)
+                            || window.app_name.to_lowercase().trim_end_matches(".exe") == query)
+                        && process_identity(window.pid).is_some()
+                })
+                .take(12)
+                .map(|window| crate::entertainment::clean_label(&window.title))
+                .collect())
+        })
+    }
+
+    pub fn prepare_inspection(&self, window: &str) -> Result<ApprovedAction, String> {
+        self.with_config(|config| {
+            config.prepare(WindowRequest {
+                window: window.into(),
+                operation: WindowOperation::Inspect,
+            })
+        })
+    }
+
+    pub fn prepare_click(&self, window: &str, control: &str) -> Result<ApprovedAction, String> {
+        self.with_config(|config| {
+            config.prepare(WindowRequest {
+                window: window.into(),
+                operation: WindowOperation::Click(control.into()),
+            })
+        })
+    }
+
+    pub fn execute_checked(
+        &self,
+        approval: &ApprovedAction,
+        cancellation: Arc<AtomicBool>,
+    ) -> Result<String, String> {
+        self.with_config(|config| config.execute_with_cancel(approval, Some(cancellation)))
+    }
+
     pub fn prepare(&self, prompt: &str) -> Option<Result<ApprovedAction, String>> {
         let request = WindowRequest::parse(prompt)?;
         if matches!(request.operation, WindowOperation::PauseVlc)
@@ -318,6 +384,14 @@ impl Config {
     }
 
     fn execute(&self, approval: &ApprovedAction) -> Result<String, String> {
+        self.execute_with_cancel(approval, None)
+    }
+
+    fn execute_with_cancel(
+        &self,
+        approval: &ApprovedAction,
+        cancellation: Option<Arc<AtomicBool>>,
+    ) -> Result<String, String> {
         let window = &approval.window;
         if process_identity(window.pid).as_ref() != Some(&approval.identity) {
             return Err(
@@ -329,6 +403,7 @@ impl Config {
             WindowOperation::Click(_) | WindowOperation::PauseVlc => &TOOLS[..],
         };
         self.session(tools, window.permission_scope(), |client| {
+            client.set_cancellation(cancellation);
             let live = read_windows(client, json!({"pid": window.pid, "on_screen_only": true}))?;
             if !live.windows.iter().any(|candidate| {
                 candidate.pid == window.pid

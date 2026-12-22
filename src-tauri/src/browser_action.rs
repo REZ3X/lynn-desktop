@@ -93,6 +93,17 @@ impl BrowserAction {
     }
 }
 
+pub fn youtube_video(id: &str) -> Option<BrowserAction> {
+    if id.len() != 11
+        || !id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    {
+        return None;
+    }
+    validated(&format!("https://www.youtube.com/watch?v={id}")).map(BrowserAction::for_playback)
+}
+
 pub fn youtube_home() -> Option<BrowserAction> {
     validated("https://www.youtube.com/")
 }

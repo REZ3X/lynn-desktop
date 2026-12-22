@@ -50,6 +50,10 @@ The wizard lists eligible ChatGPT Plus and Pro accounts and explains model and a
 
 Test text, screenshots, attachments and one entertainment action through each provider. Open Lynn’s chat during a climb and from a perch, then verify she lands and stays on the floor. Share a display, ask what is visible, switch apps and ask “What about now?” Verify Lynn is masked in the AI frame and visible in a normal Windows screenshot. On Linux, launch the AppImage on an X11 desktop with a Secret Service keyring, open and close the drawer, and restart to check the saved connection.
 
+## 0.2.x agent harness
+
+The next major feature series starts at v0.2.0. Follow the [agent harness roadmap](harness-0.2.md) for architecture and the ordered engineering tasks, the [reference implementations](harness-0.2-references.md) for pinned upstream source, and the [verification plan](harness-0.2-validation.md) for milestone and release evidence.
+
 ## Future experiment
 
 ### Farra and Lynn encounter

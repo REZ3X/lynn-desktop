@@ -7,6 +7,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use zeroize::Zeroize;
 
+use crate::agent_runtime::{
+    Call as AgentCall, Exchange as AgentExchange, ModelStep as AgentStep, Registry as AgentRegistry,
+};
 use crate::credential_store::CredentialStore;
 use crate::expression::{Expression, ReplyPrefix};
 use crate::harness::{Action, Scope, UNVERIFIED_ACTION};
@@ -148,6 +151,10 @@ fn request(
     if let Some((scope, execute)) = tool {
         configure_tools(&mut body, scope, execute);
     }
+    send_request(key, body, allowed)
+}
+
+fn send_request(key: &str, body: Value, allowed: &impl Fn() -> bool) -> Result<Response, String> {
     let request = client()?
         .post(format!("{API}/{MODEL}:streamGenerateContent?alt=sse"))
         .header("x-goog-api-key", key)
@@ -163,6 +170,102 @@ fn request(
             .send()
             .map_err(|_| "Could not reach Gemini. Check your connection.")?,
     )
+}
+
+pub fn agent_context(input: &[Value]) -> Result<Vec<Value>, String> {
+    contents(input)
+}
+
+pub fn agent_step(
+    key: &str,
+    instructions: &str,
+    messages: &mut Vec<Value>,
+    registry: &AgentRegistry,
+    state: &crate::agent_runtime::Run,
+    previous: Option<AgentExchange>,
+    allowed: &impl Fn() -> bool,
+) -> Result<AgentStep, String> {
+    if serde_json::to_string(messages).map_or(0, |text| text.len()) > 96_000 {
+        *messages = vec![
+            json!({"role":"user","parts":[{"text":format!("Continue the original task using the authoritative local journal: {}",state.context())}]}),
+        ];
+    }
+    if let Some(exchange) = previous {
+        append_agent_exchange(messages, exchange)?;
+    }
+    let declarations = registry.definitions().into_iter().map(|tool| json!({
+        "name":tool["name"],"description":tool["description"],"parametersJsonSchema":tool["parameters"]
+    })).collect::<Vec<_>>();
+    let body = json!({"systemInstruction":{"parts":[{"text":instructions}]},"contents":messages,
+        "generationConfig":{"maxOutputTokens":4096},"tools":[{"functionDeclarations":declarations}],
+        "toolConfig":{"functionCallingConfig":{"mode":"AUTO"}}});
+    let mut text = String::new();
+    let mut parts = Vec::new();
+    let calls = parse_stream_with_parts(
+        BufReader::new(send_request(key, body, allowed)?),
+        allowed,
+        |part| {
+            if text.len().saturating_add(part.len()) > 64 * 1024 {
+                return Err("Gemini returned a reply that was too large.".into());
+            }
+            text.push_str(part);
+            Ok(())
+        },
+        Some(&mut parts),
+    )?;
+    decode_agent_step(text, calls, parts, state.model_calls)
+}
+
+fn append_agent_exchange(messages: &mut Vec<Value>, exchange: AgentExchange) -> Result<(), String> {
+    let parts = exchange
+        .call
+        .wire
+        .as_array()
+        .ok_or("Missing Gemini tool context.")?;
+    let call = parts
+        .iter()
+        .find(|part| part["functionCall"].is_object())
+        .ok_or("Missing Gemini call metadata.")?;
+    let mut response = json!({"name":exchange.call.name,"response":{"observation":exchange.result,"evidence_id":exchange.record_id}});
+    if let Some(id) = call["functionCall"]["id"].as_str() {
+        response["id"] = json!(id);
+    }
+    messages.push(json!({"role":"model","parts":parts}));
+    messages.push(json!({"role":"user","parts":[{"functionResponse":response}]}));
+    Ok(())
+}
+
+fn decode_agent_step(
+    text: String,
+    calls: Vec<Value>,
+    parts: Vec<Value>,
+    call_number: usize,
+) -> Result<AgentStep, String> {
+    match calls.as_slice() {
+        [] if !text.trim().is_empty() => Ok(AgentStep::Final(text)),
+        [part] => {
+            let call = &part["functionCall"];
+            let name = call["name"]
+                .as_str()
+                .ok_or("Gemini sent an incomplete task call.")?
+                .to_owned();
+            let id = call["id"]
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("gemini-{call_number}"));
+            let arguments = call
+                .get("args")
+                .cloned()
+                .ok_or("Gemini sent incomplete task arguments.")?;
+            Ok(AgentStep::Call(AgentCall {
+                id,
+                name,
+                arguments,
+                wire: json!(parts),
+            }))
+        }
+        _ => Err("Gemini returned an ambiguous or incomplete task response.".into()),
+    }
 }
 
 fn configure_tools(body: &mut Value, scope: Scope, execute: bool) {
@@ -191,7 +294,16 @@ fn configure_tools(body: &mut Value, scope: Scope, execute: bool) {
 fn parse_stream(
     reader: impl BufRead,
     allowed: &impl Fn() -> bool,
+    text: impl FnMut(&str) -> Result<(), String>,
+) -> Result<Vec<Value>, String> {
+    parse_stream_with_parts(reader, allowed, text, None)
+}
+
+fn parse_stream_with_parts(
+    reader: impl BufRead,
+    allowed: &impl Fn() -> bool,
     mut text: impl FnMut(&str) -> Result<(), String>,
+    mut complete_parts: Option<&mut Vec<Value>>,
 ) -> Result<Vec<Value>, String> {
     let mut call_parts = Vec::new();
     for line in reader.lines() {
@@ -215,6 +327,9 @@ fn parse_stream(
         let candidate = &event["candidates"][0];
         if let Some(parts) = candidate["content"]["parts"].as_array() {
             for part in parts {
+                if let Some(recorded) = complete_parts.as_mut() {
+                    recorded.push(part.clone());
+                }
                 if part["thought"] == true {
                     continue;
                 }
@@ -358,6 +473,43 @@ pub fn comment(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn task_calls_retain_full_model_parts_and_thought_signatures() {
+        let mut messages = Vec::new();
+        for (number, name, args) in [
+            (1, "search_youtube", json!({"query":"Blender"})),
+            (2, "play_youtube", json!({"video_id":"abcdefghijk"})),
+        ] {
+            let part = json!({"functionCall":{"name":name,"args":args,"id":format!("call-{number}")},"thoughtSignature":"opaque-signature"});
+            let event = json!({"candidates":[{"content":{"parts":[{"thought":true,"text":"private","thoughtSignature":"thought-token"},part.clone()]},"finishReason":"STOP"}]});
+            let stream = format!("data: {event}\n\n");
+            let mut parts = Vec::new();
+            let calls =
+                parse_stream_with_parts(stream.as_bytes(), &|| true, |_| Ok(()), Some(&mut parts))
+                    .unwrap();
+            let AgentStep::Call(call) =
+                decode_agent_step(String::new(), calls, parts.clone(), number).unwrap()
+            else {
+                panic!("missing Gemini call")
+            };
+            append_agent_exchange(
+                &mut messages,
+                AgentExchange {
+                    call,
+                    result: crate::agent_runtime::Observation::verified("observed"),
+                    record_id: Some(number as u32),
+                },
+            )
+            .unwrap();
+            assert_eq!(messages[messages.len() - 2]["parts"], json!(parts));
+            assert_eq!(
+                messages.last().unwrap()["parts"][0]["functionResponse"]["id"],
+                format!("call-{number}")
+            );
+        }
+        assert_eq!(messages.len(), 4);
+    }
 
     #[test]
     fn gemini_can_return_plain_chat_or_propose_a_grounded_action() {

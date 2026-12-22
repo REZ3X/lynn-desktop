@@ -1,5 +1,7 @@
 # Desktop overlay and harness implementation guide
 
+This guide records the 0.1.x foundation. The [0.2.x agent harness roadmap](harness-0.2.md) covers the next development series and its [acceptance criteria](harness-0.2-validation.md).
+
 Track the Linux avatar overlay, chat action routing, and local MCP client as independent changes. The desktop code includes the overlay renderer policy, flexible routing, the Playwright browser pilot, and opt-in native app control for approved windows.
 
 ## 1. Fix the Linux avatar overlay

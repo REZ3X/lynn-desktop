@@ -1,0 +1,316 @@
+//! Coordinates a single user-directed task and its one-action approval requests.
+use crate::agent_runtime::{Approval, Run, Status};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Condvar, Mutex,
+};
+use std::time::{Duration, Instant};
+
+#[derive(Default)]
+pub struct Controller {
+    active: Mutex<Option<Active>>,
+    changed: Condvar,
+    chatting: AtomicBool,
+}
+
+struct Active {
+    account: String,
+    run: Run,
+    decision: Option<bool>,
+    stopped: bool,
+    paused: bool,
+    cancelled: Arc<AtomicBool>,
+}
+
+pub struct ChatLease<'a>(&'a AtomicBool);
+
+impl Drop for ChatLease<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+pub struct Lease<'a> {
+    controller: &'a Controller,
+    id: String,
+}
+
+impl Drop for Lease<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut active) = self.controller.active.lock() {
+            if active.as_ref().is_some_and(|run| run.run.id == self.id) {
+                *active = None;
+            }
+        }
+        self.controller.changed.notify_all();
+    }
+}
+
+impl Controller {
+    pub fn begin(&self, account: &str, run: &Run) -> Result<Lease<'_>, String> {
+        let mut active = self
+            .active
+            .lock()
+            .map_err(|_| "Lynn’s task controller is unavailable.")?;
+        if active.is_some() || self.chatting.load(Ordering::Acquire) {
+            return Err(
+                "Lynn is already working on a task. Stop it or wait for it to finish.".into(),
+            );
+        }
+        *active = Some(Active {
+            account: account.into(),
+            run: run.clone(),
+            decision: None,
+            stopped: false,
+            paused: false,
+            cancelled: Arc::new(AtomicBool::new(false)),
+        });
+        Ok(Lease {
+            controller: self,
+            id: run.id.clone(),
+        })
+    }
+
+    pub fn begin_chat(&self) -> Result<ChatLease<'_>, String> {
+        let active = self
+            .active
+            .lock()
+            .map_err(|_| "Lynn’s task controller is unavailable.")?;
+        if active.is_some() || self.chatting.swap(true, Ordering::AcqRel) {
+            return Err("Lynn is already working on a reply or task.".into());
+        }
+        Ok(ChatLease(&self.chatting))
+    }
+
+    pub fn running(&self) -> bool {
+        self.active.lock().is_ok_and(|active| active.is_some())
+    }
+
+    pub fn allowed(&self, id: &str) -> bool {
+        self.active.lock().is_ok_and(|active| {
+            active
+                .as_ref()
+                .is_some_and(|a| a.run.id == id && !a.stopped && !a.paused)
+        })
+    }
+
+    pub fn cancellation(&self, id: &str) -> Arc<AtomicBool> {
+        self.active
+            .lock()
+            .ok()
+            .and_then(|active| {
+                active
+                    .as_ref()
+                    .filter(|a| a.run.id == id)
+                    .map(|a| a.cancelled.clone())
+            })
+            .unwrap_or_else(|| Arc::new(AtomicBool::new(true)))
+    }
+
+    pub fn paused(&self, id: &str) -> bool {
+        self.active.lock().is_ok_and(|active| {
+            active
+                .as_ref()
+                .is_some_and(|a| a.run.id == id && a.paused && !a.stopped)
+        })
+    }
+
+    pub fn publish(&self, run: &Run) -> Result<(), String> {
+        let mut active = self
+            .active
+            .lock()
+            .map_err(|_| "Lynn’s task controller is unavailable.")?;
+        let entry = active
+            .as_mut()
+            .filter(|a| a.run.id == run.id)
+            .ok_or("This task is no longer running.")?;
+        if entry.run.approval.as_ref().map(|a| &a.id) != run.approval.as_ref().map(|a| &a.id) {
+            entry.decision = None;
+        }
+        entry.run = run.clone();
+        self.changed.notify_all();
+        Ok(())
+    }
+
+    pub fn snapshot(&self, account: &str) -> Option<Run> {
+        let active = self.active.lock().ok()?;
+        active
+            .as_ref()
+            .filter(|a| a.account == account)
+            .map(|a| a.run.clone())
+    }
+
+    pub fn decide(
+        &self,
+        account: &str,
+        task: &str,
+        approval: &str,
+        accept: bool,
+    ) -> Result<(), String> {
+        let mut active = self
+            .active
+            .lock()
+            .map_err(|_| "Lynn’s task controller is unavailable.")?;
+        let entry = active
+            .as_mut()
+            .filter(|a| {
+                a.account == account
+                    && a.run.id == task
+                    && !a.stopped
+                    && !a.paused
+                    && a.decision.is_none()
+                    && a.run.approval.as_ref().is_some_and(|p| p.id == approval)
+            })
+            .ok_or("This approval is no longer valid.")?;
+        entry.decision = Some(accept);
+        self.changed.notify_all();
+        Ok(())
+    }
+
+    pub fn stop(&self, account: &str, task: &str, pause: bool) -> Result<(), String> {
+        let mut active = self
+            .active
+            .lock()
+            .map_err(|_| "Lynn’s task controller is unavailable.")?;
+        let entry = active
+            .as_mut()
+            .filter(|a| a.account == account && a.run.id == task)
+            .ok_or("This task is no longer running.")?;
+        entry.cancelled.store(true, Ordering::Release);
+        if pause && !entry.stopped {
+            entry.paused = true;
+        } else {
+            entry.stopped = true;
+            entry.paused = false;
+        }
+        self.changed.notify_all();
+        Ok(())
+    }
+
+    pub fn stop_current(&self) {
+        if let Ok(mut active) = self.active.lock() {
+            if let Some(entry) = active.as_mut() {
+                entry.stopped = true;
+                entry.paused = false;
+                entry.cancelled.store(true, Ordering::Release);
+            }
+        }
+        self.changed.notify_all();
+    }
+
+    pub fn approve(
+        &self,
+        run: &mut Run,
+        label: String,
+        allowed: &impl Fn() -> bool,
+        save: &mut dyn FnMut(&Run) -> Result<(), String>,
+    ) -> Result<bool, String> {
+        if !allowed() {
+            return Ok(false);
+        }
+        let approval = Approval {
+            id: uuid::Uuid::new_v4().to_string(),
+            label,
+        };
+        run.status = Status::WaitingForApproval;
+        run.approval = Some(approval.clone());
+        save(run)?;
+        let start = Instant::now();
+        let answer = loop {
+            if !allowed() || start.elapsed() >= Duration::from_secs(120) {
+                break false;
+            }
+            let mut active = self
+                .active
+                .lock()
+                .map_err(|_| "Lynn’s task controller is unavailable.")?;
+            let Some(entry) = active.as_mut().filter(|a| {
+                a.run.id == run.id && a.run.approval.as_ref().is_some_and(|p| p.id == approval.id)
+            }) else {
+                break false;
+            };
+            if entry.stopped || entry.paused {
+                break false;
+            }
+            if let Some(answer) = entry.decision.take() {
+                break answer;
+            }
+            let _guard = self
+                .changed
+                .wait_timeout(active, Duration::from_millis(250))
+                .map_err(|_| "Lynn’s task controller is unavailable.")?;
+        };
+        run.approval_wait_ms = run
+            .approval_wait_ms
+            .saturating_add(start.elapsed().as_millis().min(u64::MAX as u128) as u64);
+        run.approval = None;
+        run.status = Status::Running;
+        save(run)?;
+        Ok(answer && allowed())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancellation_interrupts_pending_approval_and_revokes_the_token() {
+        let controller = Controller::default();
+        let mut run = Run::new(1, "Test".into());
+        let id = run.id.clone();
+        let _lease = controller.begin("owner", &run).unwrap();
+        let cancellation = controller.cancellation(&id);
+        std::thread::scope(|scope| {
+            let worker = scope.spawn(|| {
+                controller
+                    .approve(
+                        &mut run,
+                        "Click".into(),
+                        &|| controller.allowed(&id),
+                        &mut |run| controller.publish(run),
+                    )
+                    .unwrap()
+            });
+            let start = Instant::now();
+            loop {
+                if controller
+                    .snapshot("owner")
+                    .is_some_and(|run| run.approval.is_some())
+                {
+                    break;
+                }
+                assert!(start.elapsed() < Duration::from_secs(2));
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            controller.stop("owner", &id, false).unwrap();
+            assert!(!worker.join().unwrap());
+            assert!(cancellation.load(Ordering::Acquire));
+        });
+        assert!(run.approval.is_none());
+    }
+
+    #[test]
+    fn approval_is_bound_to_account_and_task_and_can_be_consumed_once() {
+        let controller = Controller::default();
+        let mut run = Run::new(1, "Test".into());
+        let _lease = controller.begin("local-account", &run).unwrap();
+        run.approval = Some(Approval {
+            id: "one".into(),
+            label: "Click".into(),
+        });
+        controller.publish(&run).unwrap();
+        assert!(controller.decide("other", &run.id, "one", true).is_err());
+        assert!(controller
+            .decide("local-account", &run.id, "old", true)
+            .is_err());
+        controller
+            .decide("local-account", &run.id, "one", true)
+            .unwrap();
+        assert!(controller
+            .decide("local-account", &run.id, "one", true)
+            .is_err());
+        controller.stop_current();
+        assert!(!controller.allowed(&run.id));
+    }
+}

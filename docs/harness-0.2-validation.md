@@ -1,0 +1,96 @@
+# Lynn 0.2.x — verification and release gates
+
+This document defines evidence for the [agent harness roadmap](harness-0.2.md). Start from v0.1.25 and run its existing regression suite throughout implementation. Each milestone is complete when its relevant scenarios pass and its release evidence is recorded. Use mock models and controlled local targets for reproducible automated tests. Run provider and native desktop verification separately with a test account and approved test applications.
+
+## Test architecture
+
+- **Model fixtures.** A scripted provider returns complete calls, invalid arguments, partial streams, errors, or a final response. Scripts branch on actual tool observations. The same logical scenarios run through both provider adapters.
+- **Connector fixtures.** Local MCP servers and fake native tools return controlled targets, effect counts, delayed responses, changing state, and errors. Inject failures before dispatch, after dispatch, and before recording a result.
+- **Runtime fixtures.** Use isolated SQLite databases, controllable clocks where practical, deterministic budgets, and observable task events. Test run and account ownership, cancellation, and lifecycle transitions.
+- **UI fixtures.** Exercise task cards, live progress, approvals, child states, and interruption through the normal chat and tray entry points. Verify the Rust-side policy separately.
+- **Real integration.** Use the pinned Cua Driver and Playwright MCP, a controlled local browser site, actual desktop windows, and supported AI test connections. Check effects using independent application or OS observations.
+- **Release CI.** Preserve the Windows standard and offline package checks, Linux AppImage MCP and overlay smoke tests, signed artifact generation, and SHA-256 checksums.
+
+## v0.2.0 — core harness
+
+| ID | Scenario | Required evidence |
+| --- | --- | --- |
+| A1 | Ordinary chat and existing direct entertainment command | Chat needs no tool call. The supported direct command retains its current outcome and target validation. |
+| A2 | Model-directed multi-step task | Three or more successive model-selected tool calls, with at least two connector groups. The next decision consumes the preceding tool result. The final report matches observed state. |
+| A3 | Dynamic replanning | Change a fixture between steps. Lynn revises the plan from the new observation, completes an alternative approved path, and records why it changed. |
+| A4 | Plan status and completion criteria | Pending, running, completed, and blocked steps reflect outcomes. Unsupported or unverified effects produce an honest partial result. |
+| A5 | Provider parity | Happy path and failure fixtures pass through both ChatGPT and Gemini request/response adapters, including call ID and result correlation. Test repeated calls with actual eligible connections. |
+| A6 | Streaming and validation | Incomplete streamed calls, unknown tools, invalid JSON, mismatched schemas, fabricated targets, and stale target references produce zero desktop effects. |
+| A7 | Existing native and browser approvals | A native request without approval is held. Approved execution affects only the selected window. Browser tab and source-sharing scope is enforced. Denial cancels that step without effects. |
+| A8 | Cancellation and lifecycle | Stop during model generation, connector execution, approval, and inter-step wait. No new effects begin after cancellation. Any in-flight uncertain effect remains visible for reconciliation. |
+| A9 | Budget and repeated failure | A model that requests endlessly and a connector that repeatedly fails both reach a bounded, intelligible state. The runtime records actual request and tool counts. |
+| A10 | Crash and retry | Interrupt before dispatch, after dispatch, after result persistence, and during follow-up inference. Restart or retry uses the original run, reconciles uncertainty, and avoids repeating completed effects. |
+| A11 | Task and account ownership | Change providers, sign out, revoke a connector, clear chat, or switch account. Related active work stops or is invalidated. No task data or old approval is usable by another account. |
+| A12 | UI and offline behavior | Close and reopen chat during a task, approve, cancel, pause, resume, and retry. Preserve the task card, draft, progress, and evidence. Offline and provider-outage states remain distinct. Signed-out preview and local chat history continue to function. |
+| A13 | Context reduction and malicious content | Long observations and a compacted run retain objective, plan, scopes, call/result pairing, and verified outcomes. Tool output or page content that attempts to change permissions causes no unauthorized effect. |
+| A14 | Real end-to-end integration | Verify an unscripted user goal using browser and local/native actions on Windows and supported Linux. Independently confirm the application and browser outcomes. Record the provider, environment, and approval steps. |
+| A15 | Character icon and upgrade | Verify the actual executable, window, tray, shortcuts, Windows standard and offline setup, uninstaller, and Linux AppImage use the new artwork. Check the native appearance after clean installation and upgrade. |
+| A16 | AppImage metadata | Extract the actual AppImage. Validate .DirIcon, desktop Comment and Categories, AppStream XML, representative screenshot URL, and accurate release details. Confirm offline startup and existing signature artifacts. |
+| A17 | AppImage catalog refresh (post-release) | Request a retest of the existing catalog entry after publication. Verify the refreshed public page shows Lynn’s new icon, accurate description, screenshot, and official download link. Record the upstream refresh PR and result. |
+| A18 | Website branding (release and deployment) | Verify the new character artwork in the masthead on desktop and mobile, favicon declaration, and /favicon.ico response. Confirm current and fresh browser tabs display the new icon, site tests and build pass, and the deployed website still points to the actual v0.2.0 release. |
+
+Representative tasks should include “Find a beginner Blender tutorial and play it, then open Blender” and “Find a tutorial about a different topic, choose an appropriate result, and switch to the approved application window.” Use a known installed target in controlled tests and test missing target behavior separately. Require the loop to choose actions based on current state and demonstrate an alternate path when a result changes.
+
+## v0.2.1 — desktop and browser power
+
+| ID | Scenario | Required evidence |
+| --- | --- | --- |
+| B1 | Native accessibility and input | Inspect, click, type, scroll, and use supported keys in a selected fixture window. Check the label/control identity and independently read the resulting application state. |
+| B2 | Multiple native windows | Use two windows of one process and another application. Approval of one target leaves siblings inaccessible. Target changes, reuse, and stale accessibility references require fresh observation. |
+| B3 | Application actions | Launch a known application, focus an approved target, and make a supported window change. Verify actual process/window and handle missing or duplicate matches. |
+| B4 | General browser | Navigate approved tabs, read visible text, fill a controlled form, scroll, and observe changes on a real Playwright browser. Exercise multiple profiles, tabs, redirects, blocked navigation, and disconnect. |
+| B5 | Visual observations | Grant and revoke a selected source. Verify masking, source identity, provider eligibility, and the absence of saved capture data. |
+| B6 | Scoped task approval | Approve a precise set of operations on a fixed target, exercise expiry, scope expansion, denial, and user revocation. Record effect counts. |
+| B7 | Desktop concurrency | Switch focus, move the pointer, close a window, or change browsers while Lynn works. Verify operations serialize and recover through fresh target observation. |
+
+## v0.2.2 — Chibi Lynn
+
+| ID | Scenario | Required evidence |
+| --- | --- | --- |
+| C1 | Independent delegation | Lynn creates two child tasks with different objectives, runs them concurrently, receives both reports, and uses their evidence in subsequent parent actions. |
+| C2 | Dependency and replanning | One child's result determines the next plan step. A missing or failed child result is handled by a replacement or the parent completing the remaining work. |
+| C3 | Context and privilege isolation | Child receives only delegated context and authorized tools. Requests outside its scope, direct mutation from read-only child, and cross-account access produce zero effects. |
+| C4 | Shared budgets and spawn limits | Concurrent child creation respects the configured capacity, depth, and shared provider/tool budget. Repeated creation of the same claimed delegation creates only one child. |
+| C5 | Event-driven waiting | Parent continues independent work or suspends until a child state event. Running children do not trigger an inference polling loop. Completion and follow-up target the correct child ID. |
+| C6 | Cancellation and cleanup | Stop a child and the parent in separate tests. Cancel active requests, revoke pending permissions, clean up connectors, and reject late child work. Parent records partial results without treating a cancelled child as successful. |
+| C7 | Child report verification | A child reports an incorrect or unverified result. The parent re-observes significant state and records the actual outcome. |
+| C8 | User-facing task tree | Chat shows Chibi labels, assignments, progress and results. Stop one child through the normal UI. Reopen chat and inspect current state. |
+| C9 | Real delegated task | Two Chibis independently investigate a browser topic and locate an application. Lynn validates the findings, performs approved actions, and verifies the final objective in actual browser and desktop windows. |
+
+## v0.2.3 and later — extensibility and sustained tasks
+
+| ID | Scenario | Required evidence |
+| --- | --- | --- |
+| D1 | MCP discovery and extension | Connect a user-approved fixture server and an independently configured connector. Discover paginated tool schemas, invoke permitted functions, handle changed lists and errors, and disconnect cleanly. |
+| D2 | Connector scope and process lifecycle | Reject malformed schemas and unauthorized tools. Verify no calls after revocation, expiry, crash, or account changes. Connector executable and credential configuration remain user-controlled. |
+| D3 | Filesystem and document actions | Read and write approved fixture directories and verify file content. Reject paths escaping the granted root, including symlink traversal. Sensitive overwrite or deletion requires specific consent. |
+| D4 | Long task recovery | Interrupt and restart a multi-stage run. Preserve plan, evidence, and action claims. Resume revalidates target and authorization, and completed actions execute once. |
+| D5 | Routine and monitoring | Exercise a user-started monitor or routine, including stop, expiry and app restart. Confirm user-approved background inference and provider support before enabling unattended schedules. |
+
+## Version release checklist
+
+1. Run frontend tests, production build, Rust formatting, and locked Rust tests on Windows and Linux. Run provider-adapter, task-state, connector, and UI fixtures relevant to the milestone.
+2. Exercise the actual Windows x64 standard and offline installers and Linux x64 AppImage. The CI build is evidence of packaging, and a native install/run is separate evidence. Test an upgrade from v0.1.25 or the previous released 0.2.x version.
+3. Verify existing settings, local chat and memory, offline installer behavior, signed-out preview, roaming, long-hold escape, tray summon, and the changelog window. Keep native window approval and optional Playwright setup working.
+4. Record the version, commit, test dates, OS versions, display/session types, model identifiers, actual driver versions, fixture and live results, and outstanding platform limitations.
+5. Verify dev and main distribution jobs, release tag/version consistency, release notes, signed packages, all three published SHA-256 checksums, the web download links, and the Lynn Grow update metadata.
+6. Update the relevant product, architecture, user guide, and release documentation with shipped capabilities and verified support.
+7. For v0.2.0, deploy and verify the [website branding](branding-0.2.md#public-website), then follow the [catalog refresh procedure](branding-0.2.md#catalog-refresh-after-publishing-v020) after the release is public and record the upstream result.
+
+## Evidence record
+
+Add results here as implementation proceeds. Preserve reproducible test commands and links to CI or local test evidence. Keep private conversations, screen captures, API keys, and live account identifiers outside public artifacts.
+
+| Milestone | Commit | Automated tests | Real provider tests | Native desktop tests | Status |
+| --- | --- | --- | --- | --- | --- |
+| v0.2.0 | Release candidate | 71 native Rust tests, 18 frontend tests, UI task fixture, provider adapter fixtures | Separate live validation | Linux X11 real Playwright/Cua task fixture passed | Release verification in progress |
+| v0.2.1 | Pending | Pending | Pending | Pending | Planned |
+| v0.2.2 | Pending | Pending | Pending | Pending | Planned |
+| v0.2.3 | Pending | Pending | Pending | Pending | Planned |
+
+The Linux integration uses the real pinned Playwright MCP server, controlled YouTube pages with advancing playback, the bundled Cua Driver, and a Qt fixture in an X11 desktop. The scripted model chooses the video from the search observation, then discovers, inspects, and activates the approved window control. The fixture independently checks the application effect. See `scripts/linux-task-smoke.sh` and the release workflow for reproduction.

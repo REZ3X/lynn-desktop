@@ -1,5 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod agent_controller;
+mod agent_runtime;
+mod agent_tools;
 mod ambient;
 mod browser_action;
 mod callback_page;
@@ -40,6 +43,13 @@ static COMPANION_REQUESTED: AtomicBool = AtomicBool::new(false);
 
 struct VisibilityItem(MenuItem<tauri::Wry>);
 struct ControlsItem(MenuItem<tauri::Wry>);
+struct TaskItem(MenuItem<tauri::Wry>);
+
+pub(crate) fn update_tray_task(app: &AppHandle, active: bool) {
+    if let Some(item) = app.try_state::<TaskItem>() {
+        let _ = item.0.set_enabled(active);
+    }
+}
 
 fn show_window(window: &WebviewWindow) -> tauri::Result<()> {
     window.show()?;
@@ -455,6 +465,7 @@ fn main() {
         .plugin(tauri_plugin_notification::init());
 
     builder
+        .manage(agent_controller::Controller::default())
         .manage(entertainment::PendingChoice::default())
         .manage(browser)
         .manage(Mutex::new(CompanionPreferences::default()))
@@ -483,6 +494,11 @@ fn main() {
             connection::chat_history,
             connection::chat_memory,
             connection::chat_reply,
+            connection::agent_start,
+            connection::agent_status,
+            connection::agent_decide,
+            connection::agent_stop,
+            connection::agent_reconcile,
             connection::chat_clear,
             connection::preview_disconnect,
             #[cfg(any(windows, target_os = "linux"))]
@@ -598,6 +614,10 @@ fn main() {
             )?;
             #[cfg(any(windows, target_os = "linux"))]
             updates::start(app.handle(), update_item.clone());
+            let stop_task =
+                MenuItem::with_id(app, "stop-task", "Stop active task", false, None::<&str>)?;
+            menu.insert(&stop_task, menu.items()?.len().saturating_sub(1))?;
+            app.manage(TaskItem(stop_task));
             app.manage(VisibilityItem(visibility.clone()));
             app.manage(ControlsItem(controls));
             app.manage(window_sharing::SharingMenu(stop_sharing));
@@ -664,7 +684,9 @@ fn main() {
                         }
                     }
                     "stop-sharing" => window_sharing::stop(app),
+                    "stop-task" => app.state::<agent_controller::Controller>().stop_current(),
                     "disconnect-browser" => {
+                        app.state::<agent_controller::Controller>().stop_current();
                         let _ = disconnect_browser.set_enabled(false);
                         let app = app.clone();
                         tauri::async_runtime::spawn_blocking(move || {
@@ -672,6 +694,7 @@ fn main() {
                         });
                     }
                     "disconnect-native" => {
+                        app.state::<agent_controller::Controller>().stop_current();
                         let _ = disconnect_native.set_enabled(false);
                         let app = app.clone();
                         tauri::async_runtime::spawn_blocking(move || {
@@ -680,6 +703,7 @@ fn main() {
                         });
                     }
                     "quit" if browser_enabled || native_enabled => {
+                        app.state::<agent_controller::Controller>().stop_current();
                         let app = app.clone();
                         tauri::async_runtime::spawn_blocking(move || {
                             app.state::<mcp_browser::Browser>().disconnect();
@@ -688,7 +712,10 @@ fn main() {
                             app.exit(0);
                         });
                     }
-                    "quit" => app.exit(0),
+                    "quit" => {
+                        app.state::<agent_controller::Controller>().stop_current();
+                        app.exit(0);
+                    }
                     _ => {}
                 })
                 .on_tray_icon_event(|tray, event| {

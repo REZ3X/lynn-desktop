@@ -2,7 +2,7 @@
 
 **Lynn is an Entertainment Harness Research Project by [REZ3X](https://github.com/REZ3X).** It explores how an animated desktop companion can join you while you watch, listen, or work. Lynn moves around your desktop, chats through ChatGPT or Gemini, and can take small entertainment actions when you ask.
 
-[Download Lynn](https://github.com/REZ3X/lynn-desktop/releases) · [Guide and releases](https://lynn.rejaka.id/) · [Development](docs/development.md)
+[Download Lynn](https://github.com/REZ3X/lynn-desktop/releases) · [Guide and releases](https://lynn.rejaka.id/) · [Development](docs/development.md) · [0.2.x agent harness roadmap](docs/harness-0.2.md)
 
 ## Install and meet Lynn
 
@@ -23,6 +23,7 @@ On Linux, Lynn avoids DMA-BUF imports for the transparent avatar window. It uses
 ## What you can do
 
 - **Move with Lynn.** Click her to open chat, right-click to open Options, or drag and release her. If held too long, Lynn squirms and slips free. She can wander, climb and perch on windows, recover when a perch disappears, and react to your replies. Choose **Come here, Lynn** in the tray and move your pointer to call her nearby. The tray also offers **Quiet mode**, **Pause roaming**, visibility, and **Quit**.
+- **Give Lynn a task.** Choose **Task** in chat to ask her to plan and work through a goal. Follow her progress, approve individual actions, pause, resume or stop the task. [Task mode](docs/agent-tasks.md)
 - **Chat and attach files.** Lynn can start a conversation herself. Click her speech bubble to open the drawer and reply. Attach PNG, JPEG, WebP, PDF, UTF-8 text, or subtitle files. Short MP4 and WebM clips are read as sampled still frames. You can edit a saved note for Lynn and clear the local conversation from Options.
 - **Share what you’re watching on Windows.** Under **Options → Screen sharing**, choose a window or a display. Pick a display when you want to move between apps. Ask “What is this video?” and then “What about now?” to get a fresh view. Quiet mode pauses sharing. Stop sharing from chat or the tray.
 - **Control entertainment.** Ask “What’s playing?”, “Pause Spotify”, “List entertainment tabs”, or “Switch to my YouTube tab”. If several tabs or players match, Lynn asks you to choose. You can also open or search YouTube, Netflix, Spotify, and Twitch in your browser. Page opening and playback are reported separately.

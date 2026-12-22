@@ -1,0 +1,24 @@
+# Task mode
+
+Lynn can work through user-directed goals with multiple actions. Open chat and enable **Task** before sending your objective. For example, ask her to search for a beginner tutorial, select and play a result, then open a named installed application.
+
+The task card shows the objective, plan, activity and results. Approve individual browser and desktop requests when they appear. A denied action cannot become permission for another tool. For tasks that need an application or page Lynn cannot locate, she may ask for additional information. You can pause or stop a task from chat. **Stop active task** is also available in the tray while a task is running.
+
+## Available tools
+
+- Search YouTube through the optional Playwright connection, select an observed result, and check playback.
+- Find native windows, inspect accessible named controls and click a specific control after approval through the bundled Cua Driver.
+- Launch an installed application by name, and check whether its window appears.
+- On Windows, read media session status and request supported playback controls or tab switches. Results indicate whether the effect can be verified.
+
+[Connect Playwright](playwright-browser.md) · [Native app control](native-app-control.md)
+
+## Task state and recovery
+
+A task uses your currently selected ChatGPT or Gemini connection. Local task state and action observations are stored with its conversation. Closing chat leaves an active task visible when you reopen it. Switch providers, disconnect a tool, sign out, or stop the task to revoke active requests.
+
+When a connection fails or a task reaches its execution budget, Lynn saves its progress. Select **Resume task** and optionally enter clarification. If the app stopped during an action and its effect is uncertain, review its actual result before continuing. Lynn keeps completed effects in the task record to avoid repeating them.
+
+The AI provider receives the objective, selected context, and authorized tool observations. The application keeps credentials in the existing local credential store. Raw tool data is generally used only during the active run. Signing in, AI inference, and online browser tasks require an internet connection. Signed-out preview and local history remain available offline.
+
+[Project architecture](architecture.md) · [0.2.x roadmap](harness-0.2.md)

@@ -79,8 +79,9 @@ jobs:
           }
           $hasWebView = $members -match 'MicrosoftEdgeWebView2RuntimeInstaller\.exe'
           if ($hasWebView -ne ($env:SETUP -eq 'offline')) { throw 'Unexpected WebView2 payload.' }
-          python -c "import mmap, pathlib, struct, sys; icon = pathlib.Path('src-tauri/icons/icon.ico').read_bytes(); size, offset = struct.unpack_from('<II', icon, 14); f = open(sys.argv[1], 'rb'); assert mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ).find(icon[offset:offset+size]) >= 0, 'Lynn icon missing'" $files[0].FullName
-          if ($LASTEXITCODE -ne 0) { throw 'Installer icon verification failed.' }
+          if ($members -notmatch 'lynn-desktop\.exe') { throw 'The installer is missing the Lynn application.' }
+          python scripts/verify-branding.py windows $files[0].FullName src-tauri/target/release/lynn-desktop.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Installer or application icon verification failed.' }
           $suffix = if ($env:SETUP -eq 'offline') { '-offline' } else { '' }
           $name = "Lynn-$version-windows-x64$suffix-setup.exe"
           New-Item -ItemType Directory -Path distribution | Out-Null
@@ -92,6 +93,12 @@ jobs:
           }
           $hash = (Get-FileHash "distribution/$name" -Algorithm SHA256).Hash.ToLowerInvariant()
           "${hash}  $name" | Set-Content "distribution/$name.sha256" -Encoding ascii
+      - name: Install and launch the Windows distribution
+        run: |
+          $setup = Get-ChildItem distribution -Filter '*-setup.exe' -File | Select-Object -First 1
+          if (-not $setup) { throw 'The staged installer is missing.' }
+          pwsh -NoProfile -File scripts/windows-install-smoke.ps1 -Installer $setup.FullName
+          if ($LASTEXITCODE -ne 0) { throw 'Native Windows install smoke failed.' }
       - uses: actions/upload-artifact@v6
         with:
           name: lynn-${{ matrix.setup }}-windows-x64
@@ -112,7 +119,7 @@ jobs:
       - name: Install AppImage build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libsecret-tools xvfb xauth xdotool xcompmgr x11-xserver-utils python3-pil
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libsecret-tools xvfb xauth xdotool xcompmgr x11-xserver-utils python3-pil appstream desktop-file-utils python3-pyqt5 at-spi2-core
       - name: Set up Rust
         run: |
           rustup toolchain install 1.100.1 --profile minimal --component rustfmt
@@ -125,6 +132,23 @@ jobs:
         run: |
           python3 scripts/stage-cua-driver.py linux
           src-tauri/bundle-input/cua-driver/cua-driver --version
+      - name: Exercise the task harness with Playwright and Cua Driver
+        run: |
+          set -euo pipefail
+          fixture="$RUNNER_TEMP/lynn-task-fixture"
+          npm install --prefix "$fixture" --no-audit --no-fund @playwright/mcp@0.0.87
+          node "$fixture/node_modules/playwright/cli.js" install --with-deps chromium
+          export LYNN_TEST_MCP_CLI="$fixture/node_modules/@playwright/mcp/cli.js"
+          export LYNN_TEST_CUA_DRIVER="$PWD/src-tauri/bundle-input/cua-driver/cua-driver"
+          dbus-run-session -- xvfb-run -a -s "-screen 0 1120x800x24" bash scripts/linux-task-smoke.sh
+          npm run dev -- --host 127.0.0.1 --port 15319 --strictPort &
+          vite=$!
+          trap 'kill "$vite" 2>/dev/null || true' EXIT
+          for _ in {1..40}; do
+            if curl -fsS http://127.0.0.1:15319/ > /dev/null; then break; fi
+            sleep .25
+          done
+          LYNN_PLAYWRIGHT_TEST_MODULE="$fixture/node_modules/playwright" node scripts/task-ui-smoke.mjs
       - name: Build AppImage
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
@@ -152,7 +176,10 @@ jobs:
             cp "${files[0]}.sig" "distribution/$name.sig"
           fi
           cd distribution
-          env -u APPIMAGE_EXTRACT_AND_RUN "./$name" --appimage-extract 'usr/lib/*/cua-driver/*'
+          env -u APPIMAGE_EXTRACT_AND_RUN "./$name" --appimage-extract > /dev/null
+          /usr/bin/python3 ../scripts/verify-branding.py linux squashfs-root
+          desktop-file-validate squashfs-root/usr/share/applications/Lynn.desktop
+          appstreamcli validate --no-net squashfs-root/usr/share/metainfo/app.lynn.desktop.appdata.xml
           driver=$(find squashfs-root -type f -path '*/cua-driver/cua-driver' -print -quit)
           test -n "$driver" && test -x "$driver"
           test -x "$(dirname "$driver")/cua-cursor-theme"

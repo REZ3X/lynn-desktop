@@ -18,6 +18,10 @@ Lynn is a separate product from Farra, with her own character, identity and loca
 3. Click Lynn to open the existing conversation beside her. Right-click her to open Options, including **Find another spot**. Lynn stops roaming while the chat is open. Escape closes chat while an in-progress reply continues. A short reply or excerpt can appear beside her when chat is closed. Keep the current application focused until the user deliberately opens chat.
 4. **Quiet mode** suppresses unsolicited bubbles and attention-seeking motion. The user can still open chat, and the tray stays available when Lynn is hidden or clicks pass through her.
 
+## 0.2.x product direction
+
+Lynn will accept user-directed goals and carry out multi-step tasks through her local agent harness. She can plan, select tools, observe results, recover from failures, and report what she accomplished. Users can follow progress, approve specific desktop actions, and stop a task. The planned Chibi Lynn sub-agents help with independent subtasks within the same user-approved objective. See the [0.2.x roadmap](harness-0.2.md).
+
 ## Later additions
 
 The opt-in window sharing preview lets Lynn react to a selected Windows app window. It has a visible sharing state and a stop action in chat and the tray. Browser-specific playback controls, broader platform support and voice are later product decisions. The public site will have its own repository and provide downloads and product information.

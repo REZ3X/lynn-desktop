@@ -324,3 +324,28 @@ button:focus-visible { outline: 2px solid #6b3f77; outline-offset: 4px; }
 .update-later { border: 1px solid #c8b3cc; border-radius: .6rem; color: #60386f; padding: .65rem 1rem; }
 .update-later:hover { background: #eee4f0; }
 .update-error { margin: 0 0 .55rem; color: #843c52; font-size: .82rem; }
+
+.agent-card { display: grid; gap: .35rem; margin: .3rem .5rem; padding: .55rem .65rem; border: 1px solid #dfcfe4; border-radius: .65rem; background: #fcf8fb; max-height: 45%; overflow: auto; color: #332639; }
+.agent-heading { display: flex; align-items: center; justify-content: space-between; gap: .4rem; }
+.agent-state { color: #60386f; font-size: .76rem; font-weight: 650; }
+.agent-controls { display: flex; gap: .45rem; }
+.agent-objective { font-size: .9rem; font-weight: 550; }
+.agent-plan, .agent-activity ul { display: grid; gap: .25rem; margin: 0; padding: 0; list-style: none; }
+.agent-plan li { display: flex; gap: .35rem; font-size: .78rem; }
+.agent-plan li span:first-child { flex: 0 0 1em; color: #60386f; }
+.agent-step-done { color: #65576a; }
+.agent-approval { border-top: 1px solid #e5d8e9; padding-top: .45rem; font-size: .8rem; }
+.agent-approval div { display: flex; gap: .55rem; align-items: center; margin-top: .25rem; }
+.agent-approval .primary { padding: .3rem .65rem; font-size: .8rem; }
+.agent-activity { font-size: .75rem; }
+.agent-activity summary { color: #60386f; cursor: pointer; }
+.agent-activity li { display: grid; gap: .12rem; padding: .22rem 0; border-top: 1px solid #eee4f0; }
+.agent-activity small { color: #65576a; font-size: .72rem; }
+.agent-activity .agent-unverified { color: #8b4f45; text-transform: capitalize; }
+.agent-message { white-space: pre-wrap; font-size: .8rem; }
+.agent-mode { border: 1px solid #dfcfe4; border-radius: .4rem; color: #60386f; padding: .18rem .42rem; font-size: .75rem; }
+.agent-mode[aria-pressed="true"] { background: #60386f; color: #fff; border-color: #60386f; }
+.task-conversation .chat-log { display: none; }
+.task-conversation .agent-card { flex: 1; min-height: 0; max-height: none; margin-top: .55rem; }
+.task-conversation.task-running .chat-composer { display: none; }
+.agent-heading { position: sticky; top: -.55rem; z-index: 1; background: #fcf8fb; padding: .2rem 0; }

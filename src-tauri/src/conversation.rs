@@ -96,10 +96,56 @@ impl<'a> Conversation<'a> {
         CREATE TABLE IF NOT EXISTS conversation_images (
             turn_id INTEGER PRIMARY KEY REFERENCES conversation_turns(id) ON DELETE CASCADE,
             image TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS agent_runs (
+            turn_id INTEGER PRIMARY KEY REFERENCES conversation_turns(id) ON DELETE CASCADE,
+            run_id TEXT NOT NULL UNIQUE,
+            snapshot TEXT NOT NULL
         );")?;
         tx.commit()?;
         db.pragma_update(None, "secure_delete", true)?;
         Ok(Self { db, account })
+    }
+
+    pub fn save_agent_run(&self, run: &crate::agent_runtime::Run) -> Result<(), String> {
+        let mut stored = run.clone();
+        // Keep the durable journal compact. Raw observed content stays in the active run.
+        for record in &mut stored.records {
+            if let Some(observation) = &mut record.observation {
+                observation.data = Value::Null;
+            }
+        }
+        let snapshot = serde_json::to_string(&stored).map_err(|_| "Could not save the task.")?;
+        let changed = self.db.execute(
+            "INSERT INTO agent_runs (turn_id, run_id, snapshot) SELECT id, ?2, ?3 FROM conversation_turns
+             WHERE id = ?1 AND account = ?4 ON CONFLICT(turn_id) DO UPDATE SET snapshot = excluded.snapshot
+             WHERE agent_runs.run_id = excluded.run_id",
+            params![run.turn, run.id, snapshot, self.account],
+        ).map_err(|_| "Could not save the task journal.")?;
+        if changed == 1 {
+            Ok(())
+        } else {
+            Err("This task no longer belongs to this conversation.".into())
+        }
+    }
+
+    pub fn agent_run(&self, id: Option<&str>) -> Result<Option<crate::agent_runtime::Run>, String> {
+        let snapshot: Option<String> = self
+            .db
+            .query_row(
+                "SELECT agent_runs.snapshot FROM agent_runs JOIN conversation_turns ON id = turn_id
+             WHERE account = ?1 AND (?2 IS NULL OR run_id = ?2) ORDER BY turn_id DESC LIMIT 1",
+                params![self.account, id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|_| "Could not read the task journal.")?;
+        snapshot
+            .map(|snapshot| {
+                serde_json::from_str(&snapshot)
+                    .map_err(|_| "The saved task journal is invalid.".into())
+            })
+            .transpose()
     }
 
     pub fn recent(&self) -> rusqlite::Result<Vec<Turn>> {
@@ -361,6 +407,7 @@ impl<'a> Conversation<'a> {
             "SELECT id, prompt, reply FROM conversation_turns
             WHERE account = ?1 AND id <= ?2 AND (reply IS NOT NULL OR id = ?2)
             AND NOT EXISTS (SELECT 1 FROM conversation_browser_actions AS action WHERE action.turn_id = conversation_turns.id)
+            AND (id = ?2 OR NOT EXISTS (SELECT 1 FROM agent_runs WHERE agent_runs.turn_id = conversation_turns.id))
             ORDER BY id DESC LIMIT ?3",
         )?;
         let mut turns = stmt
@@ -473,6 +520,49 @@ impl<'a> Conversation<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn task_journal_is_account_scoped_and_cleared_with_chat() {
+        use crate::agent_runtime::{Observation, Record, Run};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("task.sqlite3");
+        let chat = Conversation::open(&path, "owner").unwrap();
+        let turn = chat.start("Find an application").unwrap();
+        let mut run = Run::new(turn, "Find an application".into());
+        run.records.push(Record {
+            id: 1,
+            tool: "find_windows".into(),
+            label: "Find window".into(),
+            fingerprint: "one".into(),
+            dispatched: true,
+            observation: Some(Observation {
+                effect: crate::agent_runtime::Effect::Verified,
+                summary: "Found window".into(),
+                data: json!({"transient":"private fixture"}),
+            }),
+        });
+        chat.save_agent_run(&run).unwrap();
+        let stored = chat.agent_run(Some(&run.id)).unwrap().unwrap();
+        assert!(stored.records[0]
+            .observation
+            .as_ref()
+            .unwrap()
+            .data
+            .is_null());
+        assert!(stored.records[0].dispatched);
+        let other = Conversation::open(&path, "another").unwrap();
+        assert!(other.agent_run(Some(&run.id)).unwrap().is_none());
+        assert!(other.save_agent_run(&run).is_err());
+        chat.finish(turn, "Found window").unwrap();
+        let next = chat.start("Hello").unwrap();
+        assert!(!chat
+            .input(next)
+            .unwrap()
+            .iter()
+            .any(|item| item.to_string().contains("Found window")));
+        chat.clear().unwrap();
+        assert!(chat.agent_run(None).unwrap().is_none());
+    }
 
     #[test]
     fn sharing_offer_resumes_only_the_latest_owned_question_once() {

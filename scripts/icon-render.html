@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Lynn icon artwork</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body { margin: 0; width: 1024px; height: 1024px; overflow: hidden; background: transparent; }
+    #icon { position: relative; width: 1024px; height: 1024px; overflow: hidden; border-radius: 218px;
+      background: radial-gradient(ellipse at 45% 26%, #f4e5f4 0%, #e1c5e6 47%, #a779b3 100%); }
+    #icon::before { content: ""; position: absolute; inset: 18px; border-radius: 200px; border: 3px solid #ffffff45; }
+    canvas { position: absolute; inset: 0; display: block; width: 1024px; height: 1024px; }
+  </style>
+</head>
+<body>
+<div id="icon"><canvas aria-label="Portrait of Lynn"></canvas></div>
+<script type="module">
+import { Box3, Color, DirectionalLight, HemisphereLight, OrthographicCamera, Scene, Vector3, WebGLRenderer } from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
+import avatarUrl from '../src/assets/lynn.vrm?url';
+const renderer = new WebGLRenderer({ canvas: document.querySelector('canvas'), alpha: true, antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(1024, 1024, false);
+const scene = new Scene();
+const key = new DirectionalLight('#fff9f9', 2.2);
+key.position.set(1, 2, 3);
+scene.add(key, new HemisphereLight(new Color('#fffbff'), new Color('#a79acc'), 2.1));
+const loader = new GLTFLoader();
+loader.register(parser => new VRMLoaderPlugin(parser));
+const gltf = await loader.loadAsync(avatarUrl);
+const vrm = gltf.userData.vrm;
+VRMUtils.rotateVRM0(vrm);
+const box = new Box3().setFromObject(vrm.scene);
+const scale = 1.6 / box.getSize(new Vector3()).y;
+const center = box.getCenter(new Vector3());
+const rig = new Scene();
+rig.scale.setScalar(scale);
+rig.position.set(-center.x * scale, -box.min.y * scale, -center.z * scale);
+rig.add(vrm.scene);
+scene.add(rig);
+const left = vrm.humanoid.getNormalizedBoneNode('leftUpperArm');
+const right = vrm.humanoid.getNormalizedBoneNode('rightUpperArm');
+if (left) left.rotation.z = 1.23;
+if (right) right.rotation.z = -1.23;
+vrm.expressionManager?.setValue('happy', 0.1);
+vrm.update(0);
+scene.updateMatrixWorld(true);
+const half = 0.31;
+const camera = new OrthographicCamera(-half, half, half, -half, 0.01, 100);
+camera.position.set(0, 1.36, 4);
+camera.lookAt(0, 1.36, 0);
+renderer.render(scene, camera);
+document.body.dataset.ready = 'true';
+</script>
+</body>
+</html>

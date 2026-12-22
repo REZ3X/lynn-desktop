@@ -1,5 +1,7 @@
 # Desktop architecture
 
+The [0.2.x agent harness roadmap](harness-0.2.md) defines the planned transition to a local task-oriented runtime, tool registry, and Chibi Lynn sub-agents. This document describes the current architecture until those milestones ship.
+
 ## Process boundaries
 
 Bundle Tauri 2 and Rust with a React UI, Tailwind CSS 4 and Three.js with `three-vrm`. Keep the local backend in the native Tauri process. Use Tauri commands and events for the webview boundary. The overlay renders Lynn. Separate windows anchor the focusable chat and click-through reply beside her. The wizard and chat take focus only when opened. Rust owns OS window interaction, browser launches, the database and authentication. The desktop app talks directly to the selected AI provider for inference. Browser navigation uses the user’s own browser and connection. [Tauri window API](https://v2.tauri.app/reference/javascript/api/namespacewindow/)
@@ -33,6 +35,9 @@ When a provider reports exhausted usage on a chat request, save a local reply th
 Use SQLite for the conversation, user-approved memory and settings. Put saved media under the app’s data directory. Associate conversation context with the connected ChatGPT identity or Gemini key. Each connection gets its own history and saved note. Send up to 40 recent eligible turns within a 64 KB text budget. Memory is one note the user writes and saves from chat. A saved note enters later requests for its connection as user context. Clearing it removes that context independently of deleting chat history. Keep the wizard and chat able to show progress and recovery states without exposing credentials. On an interrupted stream, identify the turn as interrupted and let retry reuse the existing user message. Apply schema migrations without losing existing chats or memory.
 
 ## Actions and screen context
+
+Task mode in v0.2.0 adds a local agent loop backed by account-scoped task journals. Rust exposes a typed tool registry, interprets complete provider calls in sequence, records action reservations and dispatch, and feeds verified observations to subsequent model steps. The task controller serializes chat and tasks, binds each approval to an exact task and action, and can stop active connector requests. Existing direct chat routing remains available. [Task mode architecture](harness-0.2.md) · [Task user guide](agent-tasks.md)
+
 
 Clear browser, tab, and playback commands use local routing. If that parser misses an eligible text request, ChatGPT or Gemini can reply normally or propose one typed entertainment action. Rust checks the completed proposal against the user’s wording and supported operations. Requests with uncertain authorization get a confirmation tied to the current account and turn. Confirmed tab and media actions use the same target lookup and numbered choices as direct commands. Browser actions use supported service URLs and search topics from the user’s text. Attachments and shared views do not enable entertainment tools. [Sign in with ChatGPT tools](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)
 

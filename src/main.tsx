@@ -9,6 +9,7 @@ import { ChatIcon } from './chat-icon.tsx';
 import { type Attachment, attachmentLabels, attachmentPrompt, fileTypes, readAttachment } from './chat-attachment.ts';
 import { useWindowSharing, WindowSharingPanel } from './window-sharing.tsx';
 import { UpdatePanel } from './update-panel.tsx';
+import { AgentTaskCard, taskActive, taskResumable, type AgentRun } from './agent-task.tsx';
 import type { Gesture, Placement } from './movement.ts';
 import avatarUrl from './assets/lynn.vrm?url';
 import './styles.css';
@@ -161,6 +162,8 @@ function Controls({ surface }: { surface: 'setup' | 'chat' | 'preview' }) {
   const [offlineTurn, setOfflineTurn] = useState<number | null>(null);
   const [turns, setTurns] = useState<Turn[]>([]);
   const [prompt, setPrompt] = useState('');
+  const [taskMode, setTaskMode] = useState(false);
+  const [agentRun, setAgentRun] = useState<AgentRun | null>(null);
   const [includeSharedView, setIncludeSharedView] = useState(false);
   const [attachment, setAttachment] = useState<{ name: string; value: Attachment } | null>(null);
   const [readingAttachment, setReadingAttachment] = useState(false);
@@ -237,6 +240,22 @@ function Controls({ surface }: { surface: 'setup' | 'chat' | 'preview' }) {
       if (providerChange) void providerChange.then(stop => stop()).catch(console.error);
     };
   }, [isChat, surface]);
+
+  useEffect(() => {
+    if (!native || !isChat || !connection?.connected) { setAgentRun(null); return; }
+    let active = true;
+    const load = () => void invoke<AgentRun | null>('agent_status').then(run => {
+      if (active) setAgentRun(run);
+    }).catch(console.error);
+    const progress = listen<AgentRun>('agent-progress', event => { if (active) setAgentRun(event.payload); });
+    const changed = listen('provider-changed', () => { setAgentRun(null); load(); });
+    void progress.then(load).catch(console.error);
+    return () => {
+      active = false;
+      void progress.then(stop => stop()).catch(console.error);
+      void changed.then(stop => stop()).catch(console.error);
+    };
+  }, [isChat, connection?.connected, connection?.provider, connection?.account]);
 
   useEffect(() => {
     if (focusRequested.current && !options && !pending && connection?.connected) {
@@ -386,6 +405,29 @@ function Controls({ surface }: { surface: 'setup' | 'chat' | 'preview' }) {
       setPending(false);
     }
   };
+  const runTask = async (resume = false) => {
+    if (busy.current || !connection?.connected || taskActive(agentRun)) return;
+    const objective = prompt.trim();
+    if ((!resume && !objective) || (resume && !agentRun)) return;
+    busy.current = true;
+    setPending(true);
+    setStatus('');
+    setPrompt('');
+    setTaskMode(true);
+    try {
+      setTurns(await invoke<Turn[]>('agent_start', { objective, resumeId: resume ? agentRun!.id : null }));
+    } catch (error) {
+      setStatus(String(error));
+      const history = await invoke<Turn[]>('chat_history').catch(() => null);
+      if (history) setTurns(history);
+    } finally {
+      const latest = await invoke<AgentRun | null>('agent_status').catch(() => null);
+      if (latest) setAgentRun(latest);
+      busy.current = false;
+      setPending(false);
+    }
+  };
+
   const clearChat = async () => {
     busy.current = true;
     setPending(true);
@@ -393,6 +435,7 @@ function Controls({ surface }: { surface: 'setup' | 'chat' | 'preview' }) {
     try {
       await invoke('chat_clear');
       setTurns([]);
+      setAgentRun(null);
       setOfflineTurn(null);
       setConfirmClear(false);
     } catch (error) {
@@ -489,7 +532,7 @@ function Controls({ surface }: { surface: 'setup' | 'chat' | 'preview' }) {
           <button className="quiet-button" disabled={pending} onClick={() => setConfirmClear(false)}>Cancel</button>
         </> : <button className="quiet-button" disabled={pending} onClick={() => setConfirmClear(true)}>Clear conversation</button>}
       </div>}
-    </div> : <section className="chat-conversation" aria-label="Conversation">
+    </div> : <section className={`chat-conversation${agentRun && (taskMode || taskActive(agentRun)) ? ' task-conversation' : ''}${taskActive(agentRun) ? ' task-running' : ''}`} aria-label="Conversation">
         <div ref={log} className="chat-log" role="log" aria-label="Lynn conversation">
           {!connection?.connected ? connectionPanel
             : !turns.length && !sending && <div className="chat-empty">
@@ -538,8 +581,13 @@ function Controls({ surface }: { surface: 'setup' | 'chat' | 'preview' }) {
             <p className="chat-lynn">{reply || 'Lynn is replying…'}</p>
           </div>}
         </div>
+        {agentRun && (taskMode || taskActive(agentRun)) && <AgentTaskCard run={agentRun} onResume={() => void runTask(true)} onError={setStatus} onReview={setAgentRun} />}
         <form className="chat-composer" onSubmit={event => {
           event.preventDefault();
+          if (taskMode && !attachment && !includeSharedView && connection?.connected && !pending && !taskActive(agentRun)) {
+            if (promptBytes <= 4000) void runTask(Boolean(taskResumable(agentRun) && ['waiting_for_input', 'paused'].includes(agentRun!.status)));
+            return;
+          }
           if (connection?.connected && !pending && !readingAttachment && (promptBytes > 0 || attachment) && promptBytes <= 4000) {
             void send({ kind: 'send', prompt: prompt.trim() || (attachment && attachmentPrompt(attachment.value)) || '', attachment: attachment?.value, includeSharedView: includeSharedView && Boolean(sharing.title) });
           }
@@ -556,25 +604,28 @@ function Controls({ surface }: { surface: 'setup' | 'chat' | 'preview' }) {
               <button type="button" className="compose-icon" aria-label="Remove file" title="Remove file"
                 disabled={pending} onClick={() => setAttachment(null)}><ChatIcon name="close" /></button>
             </div>}
-            <textarea ref={composer} className="chat-input" aria-label="Message Lynn" placeholder="Message Lynn" rows={2} value={prompt}
+            <textarea ref={composer} className="chat-input" aria-label="Message Lynn" placeholder={taskMode ? "Give Lynn a task" : "Message Lynn"} rows={2} value={prompt}
               onKeyDown={event => {
                 if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
                   event.preventDefault();
                   event.currentTarget.form?.requestSubmit();
                 }
               }}
-              disabled={pending || !connection?.connected} onChange={event => setPrompt(event.target.value)} />
+              disabled={pending || taskActive(agentRun) || !connection?.connected} onChange={event => setPrompt(event.target.value)} />
             <div className="chat-compose">
+              <button type="button" className="agent-mode" aria-pressed={taskMode}
+                disabled={pending || taskActive(agentRun) || Boolean(attachment) || includeSharedView || !connection?.connected}
+                onClick={() => setTaskMode(!taskMode)} title="Work through a multi-step task">Task</button>
               <button type="button" className="compose-icon" aria-label="Attach file" title="Attach file"
-                disabled={pending || readingAttachment || !connection?.connected}
+                disabled={pending || taskMode || readingAttachment || !connection?.connected}
                 onClick={() => filePicker.current?.click()}><ChatIcon name="attach" /></button>
               {connection?.screenSharing !== false && connection?.connected && <button type="button" className="compose-icon"
                 aria-label={sharing.title ? 'Include shared view' : 'Choose what to share'} title={sharing.title ? 'Include shared view' : 'Choose what to share'}
-                aria-pressed={sharing.title ? includeSharedView : undefined} disabled={pending || Boolean(attachment)}
+                aria-pressed={sharing.title ? includeSharedView : undefined} disabled={pending || taskMode || Boolean(attachment)}
                 onClick={() => { if (sharing.title) setIncludeSharedView(!includeSharedView); else setSharingPicker('start'); }}><ChatIcon name="screen" /></button>}
               {includeSharedView && <span className="view-included">Shared view</span>}
               {readingAttachment && <span className="view-included" role="status">Reading file…</span>}
-              <button className="compose-send" aria-label="Send" title="Send" disabled={pending || readingAttachment || !connection?.connected
+              <button className="compose-send" aria-label="Send" title="Send" disabled={pending || taskActive(agentRun) || readingAttachment || !connection?.connected
                 || (!attachment && promptBytes === 0) || promptBytes > 4000}><ChatIcon name="send" /></button>
             </div>
           </div>
