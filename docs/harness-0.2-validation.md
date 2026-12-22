@@ -88,9 +88,18 @@ Add results here as implementation proceeds. Preserve reproducible test commands
 
 | Milestone | Commit | Automated tests | Real provider tests | Native desktop tests | Status |
 | --- | --- | --- | --- | --- | --- |
-| v0.2.0 | Release candidate | 71 native Rust tests, 18 frontend tests, UI task fixture, provider adapter fixtures | Separate live validation | Linux X11 real Playwright/Cua task fixture passed | Release verification in progress |
+| v0.2.0 | `7159153` | 71 Rust tests on Linux, 18 frontend tests, UI task fixture, provider adapter fixtures, distribution CI | Separate live validation | Linux X11 cross-connector fixture and signed upgrade. Both Windows installer smoke tests passed. | [Published](https://github.com/REZ3X/lynn-desktop/releases/tag/v0.2.0) |
 | v0.2.1 | Pending | Pending | Pending | Pending | Planned |
 | v0.2.2 | Pending | Pending | Pending | Pending | Planned |
 | v0.2.3 | Pending | Pending | Pending | Pending | Planned |
 
 The Linux integration uses the real pinned Playwright MCP server, controlled YouTube pages with advancing playback, the bundled Cua Driver, and a Qt fixture in an X11 desktop. The scripted model chooses the video from the search observation, then discovers, inspects, and activates the approved window control. The fixture independently checks the application effect. See `scripts/linux-task-smoke.sh` and the release workflow for reproduction.
+
+
+### v0.2.0 release evidence
+
+- December 22, 2026 — [dev CI](https://github.com/REZ3X/lynn-desktop/actions/runs/51060926130), [main CI](https://github.com/REZ3X/lynn-desktop/actions/runs/51067582928), and [signed tag CI](https://github.com/REZ3X/lynn-desktop/actions/runs/51067583852) all passed for `71591536751c53d2cd1cb044c5e8169b522c40a3`.
+- Windows Server 2025 CI installed and launched both NSIS distributions and verified the installer, executable, and uninstaller icon resources. The Linux Ubuntu 22.04 CI extracted the AppImage, validated the icon and metadata, started Cua Driver 0.73.7, and exercised the entertainment MCP and overlay smoke checks. Playwright MCP 0.0.87 and Cua Driver ran the controlled task scenario under Xvfb and D-Bus.
+- A disposable Ubuntu 22.04 X11 desktop upgraded the published v0.1.25 AppImage through the tray updater using the public Grow endpoint. The upgraded file matched the v0.2.0 SHA-256 sidecar. Lynn restarted with her new tray icon, retained Pause roaming and Quiet mode, and displayed her signed-out avatar preview.
+- Independently streamed and hashed all three public downloads. Verified their SHA-256 sidecars and updater signature assets, the [live homepage](https://lynn.rejaka.id/), [release page](https://lynn.rejaka.id/releases), [task and browser guide](https://lynn.rejaka.id/guide), the shared character artwork and favicon, and Grow update metadata for Windows and Linux.
+- [AppImageHub refresh PR #14172](https://github.com/AppImage/appimage.github.io/pull/14172) passed against the published v0.2.0 AppImage and merged. The [generated catalog entry](https://github.com/AppImage/appimage.github.io/blob/69db1a0387a5eb0d4dd3111f48ce12d273f596a8/apps/lynn-desktop.md) contains the new summary, full description, screenshot, category and release information. The extracted 128-pixel icon exactly matches Lynn's source artwork. The public catalog page awaits AppImageHub's separate nightly website deployment.

@@ -1,6 +1,6 @@
 # Lynn 0.2.x — agent harness roadmap
 
-Status — v0.2.0 core implementation and release verification in progress. The existing release baseline is v0.1.25. The next major feature release targets v0.2.0. Lynn 0.2.x will keep the desktop companion experience and introduce an agent runtime capable of completing user-directed tasks across applications. The v0.2.0 release will also use a character-based app and website icon and refresh its AppImage catalog entry. See the [app icon and catalog plan](branding-0.2.md).
+Status — [v0.2.0 is published](https://github.com/REZ3X/lynn-desktop/releases/tag/v0.2.0) with the core task harness, character-based app and website icon, and AppImage metadata. The next implementation milestone is v0.2.1, which expands desktop and browser capabilities. See the [app icon and catalog plan](branding-0.2.md) and [release evidence](harness-0.2-validation.md#evidence-record).
 
 This is the implementation plan. See [reference implementations](harness-0.2-references.md) for the upstream source review and [verification plan](harness-0.2-validation.md) for release evidence. The [0.1.x harness guide](harness-implementation.md) documents the shipped integrations that form the starting point.
 
@@ -209,10 +209,10 @@ Versions are proposed release targets. Each milestone advances only after the ma
 
 - [x] H2.1 Bind each run to its account, originating turn, capability scopes, and connector targets. Integrate approvals, cancellation, and revocation.
 - [x] H2.2 Add SQLite migrations and durable action claims. Test crash windows and restart reconciliation, including uncertain effects.
-- [ ] H2.3 Add the task card, live plan, approval controls, steering, pause/resume, and tray Stop action. Preserve existing chat, memory, overlay, and updater behavior.
+- [x] H2.3 Add the task card, live plan, approval controls, steering, pause/resume, and tray Stop action. Preserve existing chat, memory, overlay, and updater behavior.
 - [ ] H2.4 Add a real cross-connector end-to-end scenario on both supported desktop platforms and both eligible providers.
 - [ ] H2.5 Render the bundled Lynn character as the new icon, export Windows and Linux sizes, and apply the artwork to the app, tray, installers, uninstaller, shortcuts, and AppImage. Verify packaged resources and native appearance. Export the matching website wordmark icon and browser favicon.
-- [ ] H2.6 Add desktop Comment, application category, AppStream description and screenshot to the Linux package. Validate the metadata and extracted icon in CI. See the [app icon and catalog plan](branding-0.2.md).
+- [x] H2.6 Add desktop Comment, application category, AppStream description and screenshot to the Linux package. Validate the metadata and extracted icon in CI. See the [app icon and catalog plan](branding-0.2.md).
 - [ ] H2.7 Complete the pre-release v0.2.0 gates and publish. Deploy and verify the website’s header icon and favicon. Request an upstream catalog retest, track its resulting PR, and verify the refreshed public listing has the new icon and description.
 
 **H3 — Broader capabilities (v0.2.1)**
