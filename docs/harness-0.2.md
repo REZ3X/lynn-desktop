@@ -1,6 +1,6 @@
 # Lynn 0.2.x — agent harness roadmap
 
-Status — [v0.2.0 is published](https://github.com/REZ3X/lynn-desktop/releases/tag/v0.2.0) with the core task harness, character-based app and website icon, and AppImage metadata. The next implementation milestone is v0.2.1, which expands desktop and browser capabilities. See the [app icon and catalog plan](branding-0.2.md) and [release evidence](harness-0.2-validation.md#evidence-record).
+Status — [v0.2.0 is published](https://github.com/REZ3X/lynn-desktop/releases/tag/v0.2.0) with the core task harness, character-based app and website icon, and AppImage metadata. The next implementation milestone is v0.2.1, which expands desktop and browser capabilities and adds in-app issue reporting through Lynn Grow. See the [app icon and catalog plan](branding-0.2.md) and [release evidence](harness-0.2-validation.md#evidence-record).
 
 This is the implementation plan. See [reference implementations](harness-0.2-references.md) for the upstream source review and [verification plan](harness-0.2-validation.md) for release evidence. The [0.1.x harness guide](harness-implementation.md) documents the shipped integrations that form the starting point.
 
@@ -177,6 +177,14 @@ The user should see which window, browser tab, or connector Lynn is using before
 
 Quiet mode continues to suppress unsolicited bubbles and attention gestures. Lynn can show a small, neutral task indicator and use the existing chat for detailed progress. A long task should survive closing the drawer, and reopening chat should show the same live state. Signed-out preview, roaming, saved local history, and browsing existing logs remain available offline. Provider-dependent work pauses when offline, and explicit retry reuses its existing task state. Provider outages remain distinct from local connectivity failures.
 
+### In-app issue reporting (v0.2.1)
+
+Add **Report an issue** to the tray. Open a dedicated report window with a title, steps to reproduce, observed and expected behavior, the installed Lynn version, platform, and AI provider if relevant. The user can report an issue while signed out and without a GitHub account. Match the fields in the existing [GitHub bug report form](../.github/ISSUE_TEMPLATE/bug-report.yml) and improve its attachment field so both reporting paths accept screenshots, screen recordings, and relevant log excerpts.
+
+Let users select or drag and drop PNG, JPEG, GIF, MP4, MOV, and WebM files, preview or remove attachments, and explicitly review what will be sent. Show that the issue and attachments will be public. Keep diagnostics optional and exclude credentials, private chat, and captures unless the user deliberately selects a file. Do not collect or record the screen automatically. Ask for confirmation before submitting and show upload progress, submission errors, and the returned GitHub issue number and link. Preserve the report as a local draft on a failed submission so the user can retry or open the existing GitHub issue form manually.
+
+Extend [Lynn Grow](https://github.com/REZ3X/lynn-grow) with a dedicated HTTPS report endpoint. Grow validates the submission, forwards the report and attachments to `REZ3X/lynn-desktop`, and returns the created issue number and URL. GitHub Issues remains the maintainer's inbox. Use GitHub-hosted attachments if the supported upload mechanism works with the chosen server-side credentials. Verify this directly before implementing uploads and keep a browser-based attachment fallback available if necessary. Keep credentials out of the desktop app and keep report handling independent of AI providers, the task harness, and update delivery. No separate report dashboard or permanent duplicate report archive is planned. [GitHub attachment documentation](https://docs.github.com/en/github-cli/github-cli/attaching-files-with-github-cli)
+
 ## 7. Delivery roadmap
 
 Versions are proposed release targets. Each milestone advances only after the matching [verification gates](harness-0.2-validation.md) pass. Land small independently tested changes on dev, then publish the verified milestone through the existing signed release workflow.
@@ -184,7 +192,7 @@ Versions are proposed release targets. Each milestone advances only after the ma
 | Target | Scope | Exit outcome |
 | --- | --- | --- |
 | v0.2.0 — core harness | Agent loop, typed registry, task breakdown, persistent state, permissions, task UI, initial Cua/Playwright integration, character-based app and website icon, and AppImage metadata. | The same provider-neutral loop handles distinct multi-step requests and verifies outcomes across connectors. All packages and the public website carry Lynn’s new identity, with catalog refresh verified after publication. |
-| v0.2.1 — desktop and browser expansion | Richer native and browser primitives, visual fallback, application launch/management, and error recovery. | Lynn completes broader application tasks on Windows and supported Linux desktops with target-specific authorization. |
+| v0.2.1 — desktop and browser expansion | Richer native and browser primitives, visual fallback, application launch/management, error recovery, and tray-based issue reporting through Grow. | Lynn completes broader application tasks on Windows and supported Linux desktops with target-specific authorization. Users can submit bug reports with media and receive a GitHub issue link from the app. |
 | v0.2.2 — Chibi Lynn | Local sub-agent coordinator, isolated context, shared budgets, parallel read-only tasks, evidence-based aggregation, and live task-tree controls. | Lynn delegates at least two independent subtasks, consumes their results, and completes a run with observable child cancellation and failure recovery. |
 | v0.2.3 — extensibility | User-approved MCP connector configuration, scoped filesystem and document tools, capability discovery improvements, and connector lifecycle UI. | A fixture and at least one independently configured MCP connector can be used in a real multi-step task. |
 | Later 0.2.x — sustained tasks | Reusable routines, task restart/resume, richer monitoring, and opt-in scheduled or unattended work subject to provider limits. | Long tasks and routines can recover safely, retain state, and report outcomes without repeated actions or unapproved effects. |
@@ -220,7 +228,10 @@ Versions are proposed release targets. Each milestone advances only after the ma
 - [ ] H3.1 Expand Cua accessibility observation and validated keyboard, text, scroll, focus, and app-management primitives where the pinned driver/platform supports them.
 - [ ] H3.2 Generalize approved Playwright tab navigation, content extraction, interaction, and outcome verification.
 - [ ] H3.3 Integrate existing source-scoped visual capture as a distinct capability. Add missing-target and ambiguous-control recovery.
-- [ ] H3.4 Evaluate scoped task approvals with target/action boundaries, expiry, and visible revocation. Run real native and browser scenarios. Complete the v0.2.1 gates.
+- [ ] H3.4 Evaluate scoped task approvals with target/action boundaries, expiry, and visible revocation. Run real native and browser scenarios.
+- [ ] H3.5 Add the tray report window, template-aligned fields, optional diagnostics, image and video selection, review, upload progress, retry and the issue receipt. Keep reporting available while signed out.
+- [ ] H3.6 Extend Grow with a report submission endpoint, limits, abuse prevention, idempotent retries, and a dedicated GitHub credential. Verify the actual media-upload mechanism and preserve the signed update API.
+- [ ] H3.7 Update the GitHub bug report form with an explicit attachment input, verify the complete desktop-to-Grow-to-GitHub flow on both platforms, and complete the v0.2.1 gates.
 
 **H4 — Sub-agent orchestration (v0.2.2)**
 

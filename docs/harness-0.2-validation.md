@@ -36,7 +36,7 @@ This document defines evidence for the [agent harness roadmap](harness-0.2.md). 
 
 Representative tasks should include “Find a beginner Blender tutorial and play it, then open Blender” and “Find a tutorial about a different topic, choose an appropriate result, and switch to the approved application window.” Use a known installed target in controlled tests and test missing target behavior separately. Require the loop to choose actions based on current state and demonstrate an alternate path when a result changes.
 
-## v0.2.1 — desktop and browser power
+## v0.2.1 — desktop and browser power and issue reporting
 
 | ID | Scenario | Required evidence |
 | --- | --- | --- |
@@ -47,6 +47,10 @@ Representative tasks should include “Find a beginner Blender tutorial and play
 | B5 | Visual observations | Grant and revoke a selected source. Verify masking, source identity, provider eligibility, and the absence of saved capture data. |
 | B6 | Scoped task approval | Approve a precise set of operations on a fixed target, exercise expiry, scope expansion, denial, and user revocation. Record effect counts. |
 | B7 | Desktop concurrency | Switch focus, move the pointer, close a window, or change browsers while Lynn works. Verify operations serialize and recover through fresh target observation. |
+| B8 | In-app issue reporting | Open the tray report window while signed out and connected to each supported provider. Verify automatic environment fields, required fields, public disclosure, optional diagnostics, attachment preview/removal and explicit submission. |
+| B9 | Report and attachments | Submit text-only and media reports through Grow to an isolated GitHub test repository. Confirm exactly one issue contains the expected template sections, image and playable video attachments, and the returned issue number and link. Verify the public GitHub template's attachment input. |
+| B10 | Submission recovery and abuse controls | Exercise offline drafts, invalid and oversized files, limits, denied requests, service outages, interrupted uploads and retries after an ambiguous GitHub response. Confirm no duplicate issues, unintended publication, retained temporary media, or leaked credentials or private chat. Verify the manual GitHub fallback. |
+| B11 | Grow update regression | Verify health, signed release discovery, webhook verification, paused updates, and existing update clients during reporting requests and upstream reporting failures. |
 
 ## v0.2.2 — Chibi Lynn
 
