@@ -108,7 +108,7 @@ jobs:
         run: |
           $setup = Get-ChildItem distribution -Filter '*-setup.exe' -File | Select-Object -First 1
           if (-not $setup) { throw 'The staged installer is missing.' }
-          pwsh -NoProfile -File scripts/windows-install-smoke.ps1 -Installer $setup.FullName
+          powershell.exe -NoProfile -File scripts/windows-install-smoke.ps1 -Installer $setup.FullName
           if ($LASTEXITCODE -ne 0) { throw 'Native Windows install smoke failed.' }
       - uses: actions/upload-artifact@v6
         with:
