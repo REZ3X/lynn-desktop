@@ -62,5 +62,12 @@ $sibling.Text = 'Lynn sibling fixture'
 $sibling.Size = [System.Drawing.Size]::new(260, 160)
 $sibling.StartPosition = 'Manual'
 $sibling.Location = [System.Drawing.Point]::new(510, 90)
-$form.Add_Shown({ $sibling.Show() })
+$form.Add_Shown({
+    $sibling.Show()
+    $form.Update()
+    $sibling.Update()
+    if ($form.Visible -and $sibling.Visible -and $form.IsHandleCreated -and $sibling.IsHandleCreated) {
+        [System.IO.File]::WriteAllText([System.IO.Path]::ChangeExtension($Effect, 'ready'), 'ready')
+    }
+})
 [System.Windows.Forms.Application]::Run($form)
