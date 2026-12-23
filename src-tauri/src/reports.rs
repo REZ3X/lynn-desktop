@@ -1,10 +1,10 @@
 use serde::{Deserialize, Serialize};
-use std::io::{Cursor, Read};
+use std::io::Read;
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 const ENDPOINT: &str = "https://growing-lynn.rejaka.id/v1/reports";
-const MAX_REQUEST: usize = 31 * 1024 * 1024;
+const MAX_REQUEST: usize = 128 * 1024;
 const ISSUES: &str = "https://github.com/REZ3X/lynn-desktop/issues/";
 
 pub fn show(app: &AppHandle) -> Result<(), String> {
@@ -15,7 +15,6 @@ pub fn show(app: &AppHandle) -> Result<(), String> {
             .inner_size(540.0, 700.0)
             .min_inner_size(360.0, 440.0)
             .center()
-            .disable_drag_drop_handler()
             .content_protected(cfg!(windows))
             .visible(false)
             .build()
@@ -88,64 +87,27 @@ pub struct Receipt {
     url: String,
 }
 
-struct Upload {
-    window: WebviewWindow,
-    bytes: Cursor<Vec<u8>>,
-    total: u64,
-    last_progress: u64,
-}
-
-impl Read for Upload {
-    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-        let count = self.bytes.read(buffer)?;
-        let progress = self.bytes.position() * 100 / self.total;
-        if progress != self.last_progress {
-            self.last_progress = progress;
-            let _ = self.window.emit("report-progress", progress);
-        }
-        Ok(count)
-    }
-}
-
 #[tauri::command]
 pub async fn report_submit(
     window: WebviewWindow,
-    request: tauri::ipc::Request<'_>,
+    report: serde_json::Value,
 ) -> Result<Receipt, String> {
     check_window(&window)?;
-    // Tauri reserves Content-Type for its binary IPC transport.
-    let content_type = request
-        .headers()
-        .get("x-lynn-report-content-type")
-        .and_then(|header| header.to_str().ok())
-        .filter(|value| value.starts_with("multipart/form-data;") && value.len() <= 180)
-        .ok_or("Invalid report upload.")?
-        .to_owned();
-    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
-        return Err("Invalid report data.".into());
-    };
-    if bytes.is_empty() || bytes.len() > MAX_REQUEST {
-        return Err("The report exceeds the upload limit.".into());
+    let bytes = serde_json::to_vec(&report).map_err(|_| "Invalid report data.")?;
+    if bytes.len() > MAX_REQUEST {
+        return Err("The report exceeds the submission limit.".into());
     }
-    let bytes = bytes.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let client = reqwest::blocking::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(15))
             .timeout(Duration::from_secs(150))
             .build()
-            .map_err(|_| "Could not start the report upload.")?;
-        let total = bytes.len() as u64;
-        let upload = Upload {
-            window,
-            bytes: Cursor::new(bytes),
-            total,
-            last_progress: 0,
-        };
+            .map_err(|_| "Could not start the report submission.")?;
         let response = client
             .post(ENDPOINT)
-            .header(reqwest::header::CONTENT_TYPE, content_type)
-            .body(reqwest::blocking::Body::sized(upload, total))
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(bytes)
             .send()
             .map_err(|_| "Could not reach Lynn Grow. Your draft is saved. Retry when connected.")?;
         let status = response.status();
@@ -172,7 +134,7 @@ pub async fn report_submit(
         Ok(receipt)
     })
     .await
-    .map_err(|_| "Lynn could not finish the report upload.".to_owned())?
+    .map_err(|_| "Lynn could not finish the report submission.".to_owned())?
 }
 
 #[tauri::command]

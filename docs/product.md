@@ -20,7 +20,7 @@ Lynn is a separate product from Farra, with her own character, identity and loca
 
 ## 0.2.x product direction
 
-Lynn accepts user-directed goals and carries out multi-step tasks through her local agent harness. She can plan, select tools, observe results, recover from failures, and report what she accomplished. Users can follow progress, approve specific desktop actions, and stop a task. Version 0.2.1 expands approved desktop and browser actions and provides public issue reporting from the tray, including optional screenshots and recordings. The planned Chibi Lynn sub-agents help with independent subtasks within the same user-approved objective. See the [0.2.x roadmap](harness-0.2.md).
+Lynn accepts user-directed goals and carries out multi-step tasks through her local agent harness. She can plan, select tools, observe results, recover from failures, and report what she accomplished. Users can follow progress, approve specific desktop actions, and stop a task. Version 0.2.1 expands approved desktop and browser actions and provides public text issue reporting from the tray, with a link to GitHub for screenshots and recordings. The planned Chibi Lynn sub-agents help with independent subtasks within the same user-approved objective. See the [0.2.x roadmap](harness-0.2.md).
 
 ## Later additions
 

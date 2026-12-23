@@ -1,6 +1,0 @@
-{
-  "identifier": "reporter",
-  "description": "Local upload progress for the issue reporter",
-  "windows": ["report"],
-  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
-}

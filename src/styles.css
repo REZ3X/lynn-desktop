@@ -362,18 +362,10 @@ button:focus-visible { outline: 2px solid #6b3f77; outline-offset: 4px; }
 .report-form textarea { resize: vertical; }
 .report-form input[readonly] { background: #f4edf4; }
 .report-environment { display: grid; grid-template-columns: minmax(0, .45fr) minmax(0, 1fr); gap: .75rem; }
-.report-attachments { display: grid; gap: .65rem; }
-.report-attachments h2 { font-weight: 600; font-size: .9rem; }
-.report-drop { border: 1px dashed #b597bb; border-radius: .55rem; padding: .75rem; display: flex; flex-wrap: wrap; align-items: center; gap: .55rem; font-size: .76rem; }
+.report-help { color: #735e79; font-size: .8rem; }
 .report-secondary { color: #60386f; border: 1px solid #d2bfd5; border-radius: .45rem; padding: .45rem .65rem; font-size: .83rem; }
-.report-file { border: 1px solid #e0d1e1; border-radius: .5rem; padding: .4rem; display: flex; gap: .6rem; align-items: center; }
-.report-file img, .report-file video { width: 88px; height: 62px; object-fit: contain; background: #f4edf4; border-radius: .25rem; }
-.report-file div { min-width: 0; flex: 1; font-size: .8rem; overflow-wrap: anywhere; }
-.report-file div span { display: block; font-size: .75rem; color: #735e79; }
 .report-form label.report-consent { display: flex; align-items: flex-start; gap: .6rem; font-weight: 400; }
 .report-consent input { margin-top: .2rem; accent-color: #60386f; }
-.report-progress { display: grid; gap: .3rem; font-size: .8rem; }
-.report-progress progress { width: 100%; accent-color: #60386f; }
 .report-status { color: #9a3255; font-size: .85rem; }
 .report-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .55rem; }
 .report-success h2 { font-size: 1.25rem; font-weight: 600; }
