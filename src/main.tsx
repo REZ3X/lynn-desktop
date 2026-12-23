@@ -9,6 +9,7 @@ import { ChatIcon } from './chat-icon.tsx';
 import { type Attachment, attachmentLabels, attachmentPrompt, fileTypes, readAttachment } from './chat-attachment.ts';
 import { useWindowSharing, WindowSharingPanel } from './window-sharing.tsx';
 import { UpdatePanel } from './update-panel.tsx';
+import { ReportPanel } from './report-panel.tsx';
 import { AgentTaskCard, taskActive, taskResumable, type AgentRun } from './agent-task.tsx';
 import type { Gesture, Placement } from './movement.ts';
 import avatarUrl from './assets/lynn.vrm?url';
@@ -679,4 +680,5 @@ const label = native ? getCurrentWindow().label : 'preview';
 createRoot(document.getElementById('root')!).render(label === 'companion' ? <Overlay />
   : label === 'reply' ? <ReplyBubble />
     : label === 'update' ? <UpdatePanel />
+    : label === 'report' ? <ReportPanel />
     : <Controls surface={label === 'chat' ? 'chat' : label === 'preview' ? 'preview' : 'setup'} />);

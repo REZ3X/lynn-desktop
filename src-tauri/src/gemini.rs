@@ -183,6 +183,7 @@ pub fn agent_step(
     registry: &AgentRegistry,
     state: &crate::agent_runtime::Run,
     previous: Option<AgentExchange>,
+    visual: Option<Value>,
     allowed: &impl Fn() -> bool,
 ) -> Result<AgentStep, String> {
     if serde_json::to_string(messages).map_or(0, |text| text.len()) > 96_000 {
@@ -196,7 +197,11 @@ pub fn agent_step(
     let declarations = registry.definitions().into_iter().map(|tool| json!({
         "name":tool["name"],"description":tool["description"],"parametersJsonSchema":tool["parameters"]
     })).collect::<Vec<_>>();
-    let body = json!({"systemInstruction":{"parts":[{"text":instructions}]},"contents":messages,
+    let mut request_messages = messages.clone();
+    if let Some(image) = visual {
+        request_messages.extend(contents(&[image])?);
+    }
+    let body = json!({"systemInstruction":{"parts":[{"text":instructions}]},"contents":request_messages,
         "generationConfig":{"maxOutputTokens":4096},"tools":[{"functionDeclarations":declarations}],
         "toolConfig":{"functionCallingConfig":{"mode":"AUTO"}}});
     let mut text = String::new();

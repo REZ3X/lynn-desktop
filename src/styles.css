@@ -349,3 +349,31 @@ button:focus-visible { outline: 2px solid #6b3f77; outline-offset: 4px; }
 .task-conversation .agent-card { flex: 1; min-height: 0; max-height: none; margin-top: .55rem; }
 .task-conversation.task-running .chat-composer { display: none; }
 .agent-heading { position: sticky; top: -.55rem; z-index: 1; background: #fcf8fb; padding: .2rem 0; }
+
+.report-panel { min-height: 100vh; color: #382b3e; background: #fffbfe; }
+.report-heading { padding: 1.25rem 1.5rem; background: #eee4ef; border-bottom: 1px solid #d4bed5; }
+.report-heading h1 { font-family: Georgia, serif; font-size: 2rem; line-height: 1.15; color: #50345b; }
+.report-heading p { margin-top: .35rem; font-size: .9rem; }
+.report-form, .report-success { display: grid; gap: 1rem; padding: 1.25rem 1.5rem; }
+.report-public { padding: .65rem .8rem; border-left: 3px solid #9b608b; background: #f5ecf5; font-size: .85rem; }
+.report-form fieldset { display: grid; gap: .85rem; border: 0; min-width: 0; }
+.report-form label { display: grid; gap: .35rem; font-size: .85rem; font-weight: 600; }
+.report-form input:not([type=checkbox]), .report-form textarea, .report-form select { min-width: 0; width: 100%; border: 1px solid #ccb6ce; border-radius: .45rem; background: white; color: #382b3e; padding: .55rem .65rem; font-size: .875rem; font-weight: 400; }
+.report-form textarea { resize: vertical; }
+.report-form input[readonly] { background: #f4edf4; }
+.report-environment { display: grid; grid-template-columns: minmax(0, .45fr) minmax(0, 1fr); gap: .75rem; }
+.report-attachments { display: grid; gap: .65rem; }
+.report-attachments h2 { font-weight: 600; font-size: .9rem; }
+.report-drop { border: 1px dashed #b597bb; border-radius: .55rem; padding: .75rem; display: flex; flex-wrap: wrap; align-items: center; gap: .55rem; font-size: .76rem; }
+.report-secondary { color: #60386f; border: 1px solid #d2bfd5; border-radius: .45rem; padding: .45rem .65rem; font-size: .83rem; }
+.report-file { border: 1px solid #e0d1e1; border-radius: .5rem; padding: .4rem; display: flex; gap: .6rem; align-items: center; }
+.report-file img, .report-file video { width: 88px; height: 62px; object-fit: contain; background: #f4edf4; border-radius: .25rem; }
+.report-file div { min-width: 0; flex: 1; font-size: .8rem; overflow-wrap: anywhere; }
+.report-file div span { display: block; font-size: .75rem; color: #735e79; }
+.report-form label.report-consent { display: flex; align-items: flex-start; gap: .6rem; font-weight: 400; }
+.report-consent input { margin-top: .2rem; accent-color: #60386f; }
+.report-progress { display: grid; gap: .3rem; font-size: .8rem; }
+.report-progress progress { width: 100%; accent-color: #60386f; }
+.report-status { color: #9a3255; font-size: .85rem; }
+.report-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .55rem; }
+.report-success h2 { font-size: 1.25rem; font-weight: 600; }

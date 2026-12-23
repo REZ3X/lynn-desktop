@@ -1,5 +1,6 @@
-//! Coordinates a single user-directed task and its one-action approval requests.
+//! Coordinates one user-directed task and its target-specific approvals.
 use crate::agent_runtime::{Approval, Run, Status};
+use std::collections::HashMap;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc, Condvar, Mutex,
@@ -16,7 +17,8 @@ pub struct Controller {
 struct Active {
     account: String,
     run: Run,
-    decision: Option<bool>,
+    decision: Option<(bool, bool)>,
+    grants: HashMap<String, (String, Instant)>,
     stopped: bool,
     paused: bool,
     cancelled: Arc<AtomicBool>,
@@ -61,6 +63,7 @@ impl Controller {
             account: account.into(),
             run: run.clone(),
             decision: None,
+            grants: HashMap::new(),
             stopped: false,
             paused: false,
             cancelled: Arc::new(AtomicBool::new(false)),
@@ -134,10 +137,16 @@ impl Controller {
 
     pub fn snapshot(&self, account: &str) -> Option<Run> {
         let active = self.active.lock().ok()?;
-        active
-            .as_ref()
-            .filter(|a| a.account == account)
-            .map(|a| a.run.clone())
+        active.as_ref().filter(|a| a.account == account).map(|a| {
+            let mut run = a.run.clone();
+            run.grants = a
+                .grants
+                .values()
+                .filter(|(_, expires)| *expires > Instant::now())
+                .map(|(label, _)| label.clone())
+                .collect();
+            run
+        })
     }
 
     pub fn decide(
@@ -146,6 +155,17 @@ impl Controller {
         task: &str,
         approval: &str,
         accept: bool,
+    ) -> Result<(), String> {
+        self.decide_scoped(account, task, approval, accept, false)
+    }
+
+    pub fn decide_scoped(
+        &self,
+        account: &str,
+        task: &str,
+        approval: &str,
+        accept: bool,
+        repeat: bool,
     ) -> Result<(), String> {
         let mut active = self
             .active
@@ -162,7 +182,18 @@ impl Controller {
                     && a.run.approval.as_ref().is_some_and(|p| p.id == approval)
             })
             .ok_or("This approval is no longer valid.")?;
-        entry.decision = Some(accept);
+        if repeat
+            && (!accept
+                || entry
+                    .run
+                    .approval
+                    .as_ref()
+                    .and_then(|approval| approval.repeat_scope.as_ref())
+                    .is_none())
+        {
+            return Err("This action cannot receive a repeated-read grant.".into());
+        }
+        entry.decision = Some((accept, repeat));
         self.changed.notify_all();
         Ok(())
     }
@@ -177,6 +208,7 @@ impl Controller {
             .filter(|a| a.account == account && a.run.id == task)
             .ok_or("This task is no longer running.")?;
         entry.cancelled.store(true, Ordering::Release);
+        entry.grants.clear();
         if pause && !entry.stopped {
             entry.paused = true;
         } else {
@@ -193,6 +225,7 @@ impl Controller {
                 entry.stopped = true;
                 entry.paused = false;
                 entry.cancelled.store(true, Ordering::Release);
+                entry.grants.clear();
             }
         }
         self.changed.notify_all();
@@ -205,12 +238,49 @@ impl Controller {
         allowed: &impl Fn() -> bool,
         save: &mut dyn FnMut(&Run) -> Result<(), String>,
     ) -> Result<bool, String> {
+        self.approve_scoped(run, label, None, allowed, save)
+    }
+
+    pub fn approve_scoped(
+        &self,
+        run: &mut Run,
+        label: String,
+        scope: Option<(String, String)>,
+        allowed: &impl Fn() -> bool,
+        save: &mut dyn FnMut(&Run) -> Result<(), String>,
+    ) -> Result<bool, String> {
         if !allowed() {
             return Ok(false);
+        }
+        {
+            let mut active = self
+                .active
+                .lock()
+                .map_err(|_| "Lynn’s task controller is unavailable.")?;
+            let entry = active
+                .as_mut()
+                .filter(|entry| entry.run.id == run.id && !entry.stopped && !entry.paused)
+                .ok_or("This task is no longer running.")?;
+            entry
+                .grants
+                .retain(|_, (_, expires)| *expires > Instant::now());
+            run.grants = entry
+                .grants
+                .values()
+                .map(|(label, _)| label.clone())
+                .collect();
+            if scope
+                .as_ref()
+                .is_some_and(|(key, _)| entry.grants.contains_key(key))
+            {
+                drop(active);
+                return Ok(allowed());
+            }
         }
         let approval = Approval {
             id: uuid::Uuid::new_v4().to_string(),
             label,
+            repeat_scope: scope.as_ref().map(|(_, label)| label.clone()),
         };
         run.status = Status::WaitingForApproval;
         run.approval = Some(approval.clone());
@@ -218,7 +288,7 @@ impl Controller {
         let start = Instant::now();
         let answer = loop {
             if !allowed() || start.elapsed() >= Duration::from_secs(120) {
-                break false;
+                break (false, false);
             }
             let mut active = self
                 .active
@@ -227,10 +297,10 @@ impl Controller {
             let Some(entry) = active.as_mut().filter(|a| {
                 a.run.id == run.id && a.run.approval.as_ref().is_some_and(|p| p.id == approval.id)
             }) else {
-                break false;
+                break (false, false);
             };
             if entry.stopped || entry.paused {
-                break false;
+                break (false, false);
             }
             if let Some(answer) = entry.decision.take() {
                 break answer;
@@ -243,6 +313,28 @@ impl Controller {
         run.approval_wait_ms = run
             .approval_wait_ms
             .saturating_add(start.elapsed().as_millis().min(u64::MAX as u128) as u64);
+        let (answer, repeat) = answer;
+        if answer && repeat && allowed() {
+            if let Some((key, label)) = scope {
+                let mut active = self
+                    .active
+                    .lock()
+                    .map_err(|_| "Lynn’s task controller is unavailable.")?;
+                if let Some(entry) = active
+                    .as_mut()
+                    .filter(|entry| entry.run.id == run.id && !entry.stopped && !entry.paused)
+                {
+                    entry
+                        .grants
+                        .insert(key, (label, Instant::now() + Duration::from_secs(300)));
+                    run.grants = entry
+                        .grants
+                        .values()
+                        .map(|(label, _)| label.clone())
+                        .collect();
+                }
+            }
+        }
         run.approval = None;
         run.status = Status::Running;
         save(run)?;
@@ -291,6 +383,73 @@ mod tests {
     }
 
     #[test]
+    fn repeated_read_grants_are_scoped_expiring_and_revocable() {
+        let controller = Controller::default();
+        let mut run = Run::new(1, "Read the approved target".into());
+        let id = run.id.clone();
+        let _lease = controller.begin("owner", &run).unwrap();
+        let allowed = || controller.allowed(&id);
+        let scope = || Some(("window-one:read".into(), "Read window one".into()));
+        let mut offered = 0;
+        let mut save = |state: &Run| {
+            controller.publish(state)?;
+            if let Some(approval) = &state.approval {
+                offered += 1;
+                controller.decide_scoped("owner", &state.id, &approval.id, true, true)?;
+            }
+            Ok(())
+        };
+        assert!(controller
+            .approve_scoped(&mut run, "Read target".into(), scope(), &allowed, &mut save)
+            .unwrap());
+        assert_eq!(run.grants, vec!["Read window one"]);
+        assert!(controller
+            .approve_scoped(&mut run, "Read again".into(), scope(), &allowed, &mut save)
+            .unwrap());
+        assert!(controller
+            .approve_scoped(
+                &mut run,
+                "Read different target".into(),
+                Some(("window-two:read".into(), "Read window two".into())),
+                &allowed,
+                &mut save
+            )
+            .unwrap());
+        controller
+            .active
+            .lock()
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .grants
+            .get_mut("window-one:read")
+            .unwrap()
+            .1 = Instant::now();
+        assert!(controller
+            .approve_scoped(
+                &mut run,
+                "Read expired target".into(),
+                scope(),
+                &allowed,
+                &mut save
+            )
+            .unwrap());
+        drop(save);
+        assert_eq!(offered, 3);
+        controller.stop("owner", &id, true).unwrap();
+        assert!(controller.snapshot("owner").unwrap().grants.is_empty());
+        assert!(!controller
+            .approve_scoped(
+                &mut run,
+                "Read revoked target".into(),
+                scope(),
+                &allowed,
+                &mut |_| Ok(())
+            )
+            .unwrap());
+    }
+
+    #[test]
     fn approval_is_bound_to_account_and_task_and_can_be_consumed_once() {
         let controller = Controller::default();
         let mut run = Run::new(1, "Test".into());
@@ -298,6 +457,7 @@ mod tests {
         run.approval = Some(Approval {
             id: "one".into(),
             label: "Click".into(),
+            repeat_scope: None,
         });
         controller.publish(&run).unwrap();
         assert!(controller.decide("other", &run.id, "one", true).is_err());

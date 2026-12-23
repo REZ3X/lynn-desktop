@@ -23,6 +23,7 @@ mod mcp_client;
 mod media;
 mod native_app_driver;
 mod native_entertainment;
+mod reports;
 mod response_stream;
 mod screen_capture;
 #[cfg(any(windows, target_os = "linux"))]
@@ -501,6 +502,9 @@ fn main() {
             connection::agent_reconcile,
             connection::chat_clear,
             connection::preview_disconnect,
+            reports::report_environment,
+            reports::report_submit,
+            reports::report_open,
             #[cfg(any(windows, target_os = "linux"))]
             updates::update_offer,
             #[cfg(any(windows, target_os = "linux"))]
@@ -614,6 +618,9 @@ fn main() {
             )?;
             #[cfg(any(windows, target_os = "linux"))]
             updates::start(app.handle(), update_item.clone());
+            let report =
+                MenuItem::with_id(app, "report-issue", "Report an issue", true, None::<&str>)?;
+            menu.insert(&report, menu.items()?.len().saturating_sub(1))?;
             let stop_task =
                 MenuItem::with_id(app, "stop-task", "Stop active task", false, None::<&str>)?;
             menu.insert(&stop_task, menu.items()?.len().saturating_sub(1))?;
@@ -684,6 +691,9 @@ fn main() {
                         }
                     }
                     "stop-sharing" => window_sharing::stop(app),
+                    "report-issue" => {
+                        let _ = reports::show(app);
+                    }
                     "stop-task" => app.state::<agent_controller::Controller>().stop_current(),
                     "disconnect-browser" => {
                         app.state::<agent_controller::Controller>().stop_current();

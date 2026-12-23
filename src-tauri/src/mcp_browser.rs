@@ -2,6 +2,7 @@ use crate::browser_action::BrowserAction;
 use crate::mcp_client::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{atomic::AtomicBool, Arc, Mutex};
@@ -182,6 +183,59 @@ impl Browser {
         })
     }
 
+    pub fn task_tabs(
+        &self,
+        data: &Path,
+        task: &str,
+        cancellation: Arc<AtomicBool>,
+    ) -> Result<Vec<GeneralTab>, String> {
+        self.run_task(data, cancellation, |session| session.discover(task))
+            .ok_or("Connect Playwright MCP for browser tasks.")?
+    }
+
+    pub fn task_navigate(
+        &self,
+        data: &Path,
+        task: &str,
+        url: &str,
+        cancellation: Arc<AtomicBool>,
+    ) -> Result<WebResult, String> {
+        let url = web_url(url).ok_or("Use an HTTP or HTTPS URL without embedded credentials.")?;
+        self.run_task(data, cancellation, |session| session.navigate(task, &url))
+            .ok_or("Connect Playwright MCP for browser tasks.")?
+    }
+
+    pub fn target_label(
+        &self,
+        task: &str,
+        id: &str,
+        control: Option<&str>,
+    ) -> Result<String, String> {
+        let state = self
+            .0
+            .lock()
+            .map_err(|_| "Browser connection unavailable.")?;
+        let session = state
+            .as_ref()
+            .and_then(|connector| connector.session.as_ref())
+            .ok_or("Discover the browser tabs again.")?;
+        session.target_label(task, id, control)
+    }
+
+    pub fn task_web_action(
+        &self,
+        data: &Path,
+        task: &str,
+        id: &str,
+        action: WebAction<'_>,
+        cancellation: Arc<AtomicBool>,
+    ) -> Result<WebResult, String> {
+        self.run_task(data, cancellation, |session| {
+            session.web_action(task, id, action)
+        })
+        .ok_or("Connect Playwright MCP for browser tasks.")?
+    }
+
     pub fn disconnect(&self) {
         if let Ok(mut browser) = self.0.lock() {
             *browser = None;
@@ -276,15 +330,52 @@ impl PlayControl {
     }
 }
 
+#[derive(Clone)]
 struct Tab {
     index: u64,
     url: Url,
     title: String,
 }
 
+#[derive(Clone, Serialize)]
+pub struct GeneralTab {
+    pub id: String,
+    pub title: String,
+    pub url: String,
+}
+
+struct ObservedTab {
+    task: String,
+    tab: Tab,
+    controls: HashMap<String, String>,
+}
+
+#[derive(Serialize)]
+pub struct GeneralPage {
+    pub tab: GeneralTab,
+    pub text: String,
+    pub controls: Vec<(String, String)>,
+}
+
+#[derive(Clone, Copy)]
+pub enum WebAction<'a> {
+    Read,
+    Click(&'a str),
+    Fill(&'a str, &'a str),
+    Scroll(&'a str, u32),
+    Focus,
+}
+
+pub struct WebResult {
+    pub verified: bool,
+    pub summary: String,
+    pub data: Value,
+}
+
 struct Session {
     client: Client,
     browser_name: &'static str,
+    observed: HashMap<String, ObservedTab>,
 }
 
 impl Session {
@@ -354,9 +445,15 @@ impl Session {
         let tools = tools["tools"]
             .as_array()
             .ok_or("Playwright MCP returned no browser tools.")?;
-        if !["browser_tabs", "browser_evaluate", "browser_click"]
-            .iter()
-            .all(|name| tools.iter().any(|tool| tool["name"] == *name))
+        if ![
+            "browser_tabs",
+            "browser_evaluate",
+            "browser_click",
+            "browser_snapshot",
+            "browser_type",
+        ]
+        .iter()
+        .all(|name| tools.iter().any(|tool| tool["name"] == *name))
         {
             return Err(
                 "This Playwright MCP connection is missing a required browser tool.".into(),
@@ -365,10 +462,11 @@ impl Session {
         Ok(Self {
             client,
             browser_name: mode.browser_name(),
+            observed: HashMap::new(),
         })
     }
 
-    fn tool(&mut self, name: &str, args: Value) -> Result<String, String> {
+    fn raw_tool(&mut self, name: &str, args: Value) -> Result<String, String> {
         let result = self
             .client
             .request("tools/call", json!({"name":name,"arguments":args}))?;
@@ -378,9 +476,14 @@ impl Session {
         let output = result["content"][0]["text"]
             .as_str()
             .ok_or("Playwright MCP returned an unreadable reply.")?;
+        Ok(output.to_owned())
+    }
+
+    fn tool(&mut self, name: &str, args: Value) -> Result<String, String> {
+        let output = self.raw_tool(name, args)?;
         Ok(output
             .strip_prefix("### Result\n")
-            .unwrap_or(output)
+            .unwrap_or(&output)
             .split("\n### ")
             .next()
             .unwrap_or_default()
@@ -398,6 +501,321 @@ impl Session {
         )?;
         serde_json::from_str(&output)
             .map_err(|_| "Playwright MCP couldn’t read the selected page.".into())
+    }
+
+    fn general_tabs(&mut self) -> Result<Vec<Tab>, String> {
+        self.tool("browser_tabs", json!({"action":"list"}))
+            .map(|output| output.lines().filter_map(parse_web_tab).collect())
+    }
+
+    fn bind(&mut self, task: &str, tab: Tab) -> GeneralTab {
+        let id = uuid::Uuid::new_v4().to_string();
+        let public = GeneralTab {
+            id: id.clone(),
+            title: crate::entertainment::clean_label(&tab.title),
+            url: display_url(&tab.url),
+        };
+        self.observed.insert(
+            id,
+            ObservedTab {
+                task: task.into(),
+                tab,
+                controls: HashMap::new(),
+            },
+        );
+        public
+    }
+
+    fn discover(&mut self, task: &str) -> Result<Vec<GeneralTab>, String> {
+        let tabs = self.general_tabs()?;
+        self.observed.clear();
+        Ok(tabs
+            .into_iter()
+            .take(30)
+            .map(|tab| self.bind(task, tab))
+            .collect())
+    }
+
+    fn target(&self, task: &str, id: &str) -> Result<&ObservedTab, String> {
+        self.observed
+            .get(id)
+            .filter(|target| target.task == task)
+            .ok_or("The browser target is stale. Discover the tabs again.".into())
+    }
+
+    fn target_label(&self, task: &str, id: &str, control: Option<&str>) -> Result<String, String> {
+        let target = self.target(task, id)?;
+        let page = format!(
+            "“{}” ({})",
+            crate::entertainment::clean_label(&target.tab.title),
+            display_url(&target.tab.url)
+        );
+        if let Some(reference) = control {
+            let label = target
+                .controls
+                .get(reference)
+                .ok_or("Inspect the selected page before interacting with that control.")?;
+            Ok(format!("{label} on {page}"))
+        } else {
+            Ok(page)
+        }
+    }
+
+    fn select_general(&mut self, tab: &Tab) -> Result<Page, String> {
+        let tabs = self.general_tabs()?;
+        if !tabs
+            .iter()
+            .any(|live| live.index == tab.index && live.url == tab.url && live.title == tab.title)
+            || tabs
+                .iter()
+                .filter(|live| live.url == tab.url && live.title == tab.title)
+                .count()
+                != 1
+        {
+            return Err("The browser tab changed or is ambiguous. Discover the tabs again.".into());
+        }
+        self.tool("browser_tabs", json!({"action":"select","index":tab.index}))?;
+        let page: Page = self.evaluate(PAGE)?;
+        if web_url(&page.url).as_ref() != Some(&tab.url) || page.title != tab.title {
+            return Err("The browser tab changed before the action. Inspect it again.".into());
+        }
+        Ok(page)
+    }
+
+    fn navigate(&mut self, task: &str, url: &Url) -> Result<WebResult, String> {
+        self.tool("browser_tabs", json!({"action":"new","url":url.as_str()}))?;
+        let page: Page = self.evaluate(PAGE)?;
+        let actual = web_url(&page.url).ok_or("The browser opened an unsupported location.")?;
+        if actual.origin() != url.origin() {
+            return Ok(WebResult { verified:false, summary:"The requested page redirected to a different site. Discover and approve that tab before interacting.".into(), data:Value::Null });
+        }
+        if &actual != url {
+            return Ok(WebResult { verified:false, summary:"The browser opened a different page on the requested site. Discover and approve the resulting tab.".into(), data:Value::Null });
+        }
+        let tabs = self.general_tabs()?;
+        let mut matches = tabs
+            .into_iter()
+            .filter(|tab| tab.url == actual && tab.title == page.title);
+        let tab = matches
+            .next()
+            .ok_or("The opened browser page was not in the tab list.")?;
+        if matches.next().is_some() {
+            return Err("Multiple browser tabs match. Discover their current state.".into());
+        }
+        if self.observed.values().any(|observed| observed.task != task) {
+            self.observed.clear();
+        }
+        let bound = self.bind(task, tab);
+        Ok(WebResult {
+            verified: true,
+            summary: format!("Opened {}.", bound.url),
+            data: json!(bound),
+        })
+    }
+
+    fn snapshot_lines(&mut self) -> Result<(String, HashMap<String, String>), String> {
+        let snapshot = self.raw_tool("browser_snapshot", json!({"depth": 12}))?;
+        let snapshot = snapshot
+            .split_once("### Snapshot")
+            .map_or(snapshot.as_str(), |(_, snapshot)| snapshot);
+        let mut controls = HashMap::new();
+        let mut lines = Vec::new();
+        for line in snapshot.lines().map(str::trim) {
+            if !line.starts_with("- ") || sensitive_control(line) {
+                continue;
+            }
+            let line = line
+                .chars()
+                .filter(|ch| !ch.is_control())
+                .take(180)
+                .collect::<String>();
+            if let Some(reference) = snapshot_ref(&line) {
+                if controls.len() < 25 {
+                    controls.insert(reference.into(), line.clone());
+                }
+            }
+            if lines.iter().map(String::len).sum::<usize>() < 4000 {
+                lines.push(line);
+            }
+        }
+        Ok((lines.join("\n"), controls))
+    }
+
+    fn web_action(
+        &mut self,
+        task: &str,
+        id: &str,
+        action: WebAction<'_>,
+    ) -> Result<WebResult, String> {
+        let tab = self.target(task, id)?.tab.clone();
+        let before = self.select_general(&tab)?;
+        match action {
+            WebAction::Read => {
+                let (text, controls) = self.snapshot_lines()?;
+                let page: Page = self.evaluate(PAGE)?;
+                if page.url != before.url || page.title != before.title {
+                    return Err(
+                        "The page changed while reading. Inspect the current tab again.".into(),
+                    );
+                }
+                let target = self.observed.get_mut(id).expect("selected tab");
+                target.controls = controls;
+                let data = GeneralPage {
+                    tab: GeneralTab {
+                        id: id.into(),
+                        title: crate::entertainment::clean_label(&tab.title),
+                        url: display_url(&tab.url),
+                    },
+                    text,
+                    controls: target
+                        .controls
+                        .iter()
+                        .map(|(reference, label)| (reference.clone(), label.clone()))
+                        .collect(),
+                };
+                return Ok(WebResult {
+                    verified: true,
+                    summary: format!("Read the approved page {}.", display_url(&tab.url)),
+                    data: json!(data),
+                });
+            }
+            WebAction::Focus => {
+                return Ok(WebResult {
+                    verified: true,
+                    summary: format!("Focused {}.", display_url(&tab.url)),
+                    data: Value::Null,
+                })
+            }
+            _ => {}
+        }
+        let result = match action {
+            WebAction::Click(reference) | WebAction::Fill(reference, _) => {
+                let expected = self
+                    .target(task, id)?
+                    .controls
+                    .get(reference)
+                    .cloned()
+                    .ok_or("Inspect the tab before using an element reference.")?;
+                let (before_snapshot, fresh) = self.snapshot_lines()?;
+                if fresh.get(reference) != Some(&expected) {
+                    return Err("That browser control changed. Inspect the page again.".into());
+                }
+                let page: Page = self.evaluate(PAGE)?;
+                if page.url != before.url || page.title != before.title {
+                    return Err("The selected page changed before the action.".into());
+                }
+                if let WebAction::Fill(_, text) = action {
+                    let details = self.tool("browser_evaluate", json!({"target":reference,
+                        "function":"el => ({tag:el.tagName,type:el.type || '',autocomplete:el.autocomplete || ''})","format":"json"}))?;
+                    let details: Value = serde_json::from_str(&details)
+                        .map_err(|_| "Could not inspect the text field.")?;
+                    let tag = details["tag"].as_str().unwrap_or_default();
+                    let kind = details["type"].as_str().unwrap_or_default();
+                    let autocomplete = details["autocomplete"].as_str().unwrap_or_default();
+                    if !matches!(tag, "INPUT" | "TEXTAREA")
+                        || sensitive_control(autocomplete)
+                        || matches!(
+                            kind,
+                            "password"
+                                | "hidden"
+                                | "file"
+                                | "button"
+                                | "submit"
+                                | "reset"
+                                | "checkbox"
+                                | "radio"
+                        )
+                    {
+                        return Err("Choose an ordinary editable text field. Enter credentials and payment details yourself.".into());
+                    }
+                    self.tool(
+                        "browser_type",
+                        json!({"target":reference,"element":expected,"text":text,"submit":false}),
+                    )?;
+                    let page: Page = self.evaluate(PAGE)?;
+                    if page.url != before.url || page.title != before.title {
+                        self.observed.remove(id);
+                        return Ok(WebResult { verified:false, summary:"The page changed while filling the text field. Inspect the resulting tab again.".into(),data:Value::Null });
+                    }
+                    let actual = self.tool(
+                        "browser_evaluate",
+                        json!({"target":reference,
+                        "function":"el => el.value","format":"json"}),
+                    );
+                    let verified = actual
+                        .ok()
+                        .and_then(|value| serde_json::from_str::<String>(&value).ok())
+                        .as_deref()
+                        == Some(text);
+                    WebResult {
+                        verified,
+                        summary: if verified {
+                            "The text field contains the approved value.".into()
+                        } else {
+                            "The text was sent, but its value could not be verified.".into()
+                        },
+                        data: Value::Null,
+                    }
+                } else {
+                    self.tool(
+                        "browser_click",
+                        json!({"target":reference,"element":expected}),
+                    )?;
+                    let page: Page = self.evaluate(PAGE)?;
+                    let same_origin = web_url(&page.url)
+                        .is_some_and(|actual| actual.origin() == tab.url.origin());
+                    if !same_origin {
+                        self.observed.remove(id);
+                        return Ok(WebResult { verified:false, summary:"The click opened a different site. Approve the resulting tab before interacting.".into(),data:Value::Null });
+                    }
+                    let verified = page.url != before.url
+                        || page.title != before.title
+                        || self
+                            .snapshot_lines()
+                            .is_ok_and(|(after, _)| after != before_snapshot);
+                    if page.url != before.url || page.title != before.title {
+                        self.observed.remove(id);
+                    }
+                    WebResult {
+                        verified,
+                        summary: if verified {
+                            "The page changed after the approved click.".into()
+                        } else {
+                            "The click was sent, but its effect could not be verified.".into()
+                        },
+                        data: Value::Null,
+                    }
+                }
+            }
+            WebAction::Scroll(direction, amount) => {
+                let sign = if direction == "up" { -1 } else { 1 };
+                let expected = serde_json::to_string(&before.url).unwrap();
+                let script = format!("() => {{ if (location.href !== {expected}) return null; const before = scrollY; window.scrollBy(0, {}); return {{before, after:scrollY}}; }}", sign * i64::from(amount) * 200);
+                let response = self.tool(
+                    "browser_evaluate",
+                    json!({"function":script,"format":"json"}),
+                )?;
+                let value: Value =
+                    serde_json::from_str(&response).map_err(|_| "Could not verify scrolling.")?;
+                let verified = value.get("before").is_some()
+                    && value.get("after").is_some()
+                    && value["before"] != value["after"];
+                WebResult {
+                    verified,
+                    summary: if verified {
+                        "The selected page scrolled.".into()
+                    } else {
+                        "The selected page did not move.".into()
+                    },
+                    data: Value::Null,
+                }
+            }
+            WebAction::Read | WebAction::Focus => unreachable!(),
+        };
+        if let Some(target) = self.observed.get_mut(id) {
+            target.controls.clear();
+        }
+        Ok(result)
     }
 
     fn tabs(&mut self) -> Result<Vec<Tab>, String> {
@@ -587,6 +1005,69 @@ impl Session {
         }
         Playback::Unconfirmed
     }
+}
+
+pub(crate) fn web_url(raw: &str) -> Option<Url> {
+    let url = Url::parse(raw).ok()?;
+    (matches!(url.scheme(), "http" | "https")
+        && url.host_str().is_some()
+        && url.username().is_empty()
+        && url.password().is_none())
+    .then_some(url)
+}
+
+fn display_url(url: &Url) -> String {
+    let mut url = url.clone();
+    url.set_query(None);
+    url.set_fragment(None);
+    url.to_string().chars().take(220).collect()
+}
+
+fn sensitive_control(line: &str) -> bool {
+    let text = line.to_ascii_lowercase();
+    [
+        "password",
+        "api key",
+        "access token",
+        "private key",
+        "secret key",
+        "one-time-code",
+        "credit card",
+        "cc-number",
+        "cc-csc",
+        "security code",
+        "current-password",
+        "new-password",
+        "username",
+    ]
+    .iter()
+    .any(|pattern| text.contains(pattern))
+}
+
+fn snapshot_ref(line: &str) -> Option<&str> {
+    let (_, rest) = line.rsplit_once("[ref=")?;
+    let (reference, _) = rest.split_once(']')?;
+    (reference.len() <= 18
+        && reference.starts_with('e')
+        && reference[1..].bytes().all(|byte| byte.is_ascii_digit())
+        && reference.len() > 1)
+        .then_some(reference)
+}
+
+fn parse_web_tab(line: &str) -> Option<Tab> {
+    let (index, description) = line.strip_prefix("- ")?.split_once(": ")?;
+    let description = description
+        .strip_prefix("(current) ")
+        .unwrap_or(description);
+    let (title, url) = description
+        .strip_prefix('[')?
+        .strip_suffix(')')?
+        .rsplit_once("](")?;
+    Some(Tab {
+        index: index.parse().ok()?,
+        url: web_url(url)?,
+        title: title.into(),
+    })
 }
 
 fn parse_youtube(raw: &str) -> Option<Url> {
@@ -836,6 +1317,91 @@ mod tests {
         );
         browser.disconnect();
         native.disconnect();
+    }
+
+    #[test]
+    #[ignore = "requires the pinned Playwright MCP package and Chromium"]
+    fn real_general_browser_reads_fills_and_clicks_approved_tab() {
+        let profile = tempfile::tempdir().unwrap();
+        let mut session = real_session(profile.path());
+        let fixture = r#"async page => {
+            await page.context().route('https://lynn-fixture.test/**', route => {
+                if (route.request().url().endsWith('/redirect')) return route.fulfill({status:302,headers:{location:'https://outside-fixture.test/'}});
+                const body = `<title>Lynn browser fixture</title><label>Report title<input aria-label="Report title"></label><button onclick="document.querySelector('#result').textContent='Applied'">Apply</button><p id="result">Ready</p><div style="height:2000px">Long page</div>`;
+                return route.fulfill({status:200,contentType:'text/html',body});
+            });
+            await page.context().route('https://outside-fixture.test/**', route => route.fulfill({status:200,contentType:'text/html',body:'<title>Other domain</title>'}));
+        }"#;
+        session
+            .tool("browser_run_code_unsafe", json!({"code":fixture}))
+            .unwrap();
+        let opened = session
+            .navigate("task", &web_url("https://lynn-fixture.test/").unwrap())
+            .unwrap();
+        let id = opened.data["id"].as_str().unwrap().to_owned();
+        assert!(opened.verified);
+        assert!(session
+            .web_action("other-task", &id, WebAction::Read)
+            .is_err());
+        let read = session.web_action("task", &id, WebAction::Read).unwrap();
+        eprintln!("Browser page: {}", read.data);
+        let controls = read.data["controls"].as_array().unwrap();
+        let field = controls
+            .iter()
+            .find(|control| control[1].as_str().unwrap().contains("Report title"))
+            .unwrap()[0]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(
+            session
+                .web_action("task", &id, WebAction::Fill(&field, "Lynn fixture"))
+                .unwrap()
+                .verified
+        );
+        let actual: Value = session
+            .evaluate("() => document.querySelector('input').value")
+            .unwrap();
+        assert_eq!(actual, "Lynn fixture");
+        let read = session.web_action("task", &id, WebAction::Read).unwrap();
+        let apply = read.data["controls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|control| control[1].as_str().unwrap().contains("Apply"))
+            .unwrap()[0]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(
+            session
+                .web_action("task", &id, WebAction::Click(&apply))
+                .unwrap()
+                .verified
+        );
+        assert_eq!(
+            session
+                .evaluate::<String>("() => document.querySelector('#result').textContent")
+                .unwrap(),
+            "Applied"
+        );
+        assert!(
+            session
+                .web_action("task", &id, WebAction::Scroll("down", 2))
+                .unwrap()
+                .verified
+        );
+        assert!(session.evaluate::<f64>("() => window.scrollY").unwrap() > 0.0);
+        let redirected = session.navigate(
+            "task",
+            &web_url("https://lynn-fixture.test/redirect").unwrap(),
+        );
+        assert!(redirected.is_err() || redirected.is_ok_and(|result| !result.verified));
+        assert!(session
+            .observed
+            .values()
+            .all(|target| target.tab.url.host_str() != Some("outside-fixture.test")));
+        assert!(web_url("file:///tmp/private").is_none());
     }
 
     #[test]

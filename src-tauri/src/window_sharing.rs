@@ -209,8 +209,8 @@ pub fn active_for_account(app: &AppHandle, account: &str) -> bool {
 }
 
 #[cfg(windows)]
-fn panel_handles(app: &AppHandle) -> [usize; 4] {
-    ["companion", "chat", "reply", "main"].map(|label| {
+fn panel_handles(app: &AppHandle) -> [usize; 6] {
+    ["companion", "chat", "reply", "main", "report", "update"].map(|label| {
         app.get_webview_window(label)
             .and_then(|window| window.hwnd().ok())
             .map_or(0, |hwnd| hwnd.0 as usize)
@@ -218,8 +218,29 @@ fn panel_handles(app: &AppHandle) -> [usize; 4] {
 }
 
 #[cfg(not(windows))]
-fn panel_handles(_: &AppHandle) -> [usize; 4] {
-    [0; 4]
+fn panel_handles(_: &AppHandle) -> [usize; 6] {
+    [0; 6]
+}
+
+pub(crate) fn task_source(app: &AppHandle, account: &str) -> Option<(u64, String)> {
+    let session = state(app).0.lock().ok()?.session.clone()?;
+    (session.account == account && can_send(app, &session, true))
+        .then_some((session.id, session.target.title))
+}
+
+pub(crate) fn capture_for_task(
+    app: &AppHandle,
+    account: &str,
+    source: u64,
+) -> Result<SharedFrame, String> {
+    if task_source(app, account).is_none_or(|(id, _)| id != source) {
+        return Err("The shared source changed. Approve the current source again.".into());
+    }
+    let frame = capture_for_chat(app, account)?;
+    if frame.session.id != source || !frame.can_send(app) {
+        return Err("The shared source changed before capture.".into());
+    }
+    Ok(frame)
 }
 
 pub fn capture_for_chat(app: &AppHandle, account: &str) -> Result<SharedFrame, String> {

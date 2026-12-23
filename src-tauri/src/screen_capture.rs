@@ -162,7 +162,7 @@ mod windows {
     pub fn snapshot(
         target: &CaptureSource,
         manual: bool,
-        panels: [usize; 4],
+        panels: [usize; 6],
     ) -> Result<Vec<u8>, String> {
         if !ready(target, manual) {
             return Err("The shared view isn’t available right now.".into());
@@ -193,12 +193,12 @@ mod windows {
 
     struct DisplayRedaction {
         bounds: Rect,
-        panels: [usize; 4],
-        before: [Option<Rect>; 4],
+        panels: [usize; 6],
+        before: [Option<Rect>; 6],
     }
 
     impl DisplayRedaction {
-        fn new(monitor: usize, panels: [usize; 4]) -> Result<Self, String> {
+        fn new(monitor: usize, panels: [usize; 6]) -> Result<Self, String> {
             let mut info = MONITORINFO {
                 cbSize: size_of::<MONITORINFO>() as u32,
                 ..Default::default()
@@ -241,11 +241,15 @@ mod windows {
         }
     }
 
-    fn panel_rects(panels: [usize; 4]) -> Result<[Option<Rect>; 4], String> {
-        let mut rectangles = [None; 4];
+    fn panel_rects(panels: [usize; 6]) -> Result<[Option<Rect>; 6], String> {
+        let mut rectangles = [None; 6];
         for (index, panel) in panels.into_iter().enumerate() {
             let mut rect = RECT::default();
             if panel == 0 {
+                // The report and updater windows are created on demand.
+                if index >= 4 {
+                    continue;
+                }
                 return Err(
                     "Lynn couldn’t locate her overlay windows for this display capture.".into(),
                 );
@@ -421,6 +425,6 @@ pub fn ready(_: &CaptureSource, _: bool) -> bool {
     false
 }
 #[cfg(not(windows))]
-pub fn snapshot(_: &CaptureSource, _: bool, _: [usize; 4]) -> Result<Vec<u8>, String> {
+pub fn snapshot(_: &CaptureSource, _: bool, _: [usize; 6]) -> Result<Vec<u8>, String> {
     Err("Window sharing requires Windows.".into())
 }

@@ -11,7 +11,8 @@ export type AgentRun = {
   model_calls: number;
   tool_calls: number;
   message: string;
-  approval: { id: string; label: string } | null;
+  approval: { id: string; label: string; repeat_scope?: string } | null;
+  grants?: string[];
 };
 
 export function taskActive(run: AgentRun | null) {
@@ -36,8 +37,8 @@ export function AgentTaskCard({ run, onResume, onError, onReview }: {
   const uncertain = !active && run.records.find(record => record.dispatched && !record.observation);
   const command = (name: string, params: Record<string, unknown>) =>
     void invoke(name, params).catch(error => onError(String(error)));
-  const decision = (accept: boolean) => {
-    if (run.approval) command('agent_decide', { task: run.id, approval: run.approval.id, accept });
+  const decision = (accept: boolean, repeat = false) => {
+    if (run.approval) command('agent_decide', { task: run.id, approval: run.approval.id, accept, repeat });
   };
   return <section className="agent-card" aria-label="Lynn task">
     <div className="agent-heading">
@@ -58,8 +59,14 @@ export function AgentTaskCard({ run, onResume, onError, onReview }: {
       <p>{run.approval.label}</p>
       <div>
         <button type="button" className="primary" onClick={() => decision(true)}>Approve</button>
+        {run.approval.repeat_scope && <button type="button" className="quiet-button" title={run.approval.repeat_scope}
+          onClick={() => decision(true, true)}>Allow reads for 5 min</button>}
         <button type="button" className="quiet-button" onClick={() => decision(false)}>Deny</button>
       </div>
+    </div>}
+    {active && !!run.grants?.length && <div className="agent-approval">
+      {run.grants.map(grant => <p key={grant}>{grant}</p>)}
+      <button type="button" className="quiet-button" onClick={() => command('agent_stop', {task:run.id,pause:true})}>Revoke and pause</button>
     </div>}
     {run.records.length > 0 && <details className="agent-activity">
       <summary>Activity ({run.records.length})</summary>

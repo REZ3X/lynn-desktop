@@ -6,7 +6,6 @@ use std::process::Command;
 use std::sync::{atomic::AtomicBool, Arc, Mutex};
 use std::time::Duration;
 
-const TOOLS: [&str; 3] = ["list_windows", "get_window_state", "click"];
 const DRIVER_VERSION: &str = "0.73.7";
 
 #[derive(Default)]
@@ -26,10 +25,57 @@ struct Config {
 }
 
 #[derive(Clone)]
-enum WindowOperation {
+pub(crate) enum WindowOperation {
     Inspect,
     Click(String),
+    Type {
+        control: String,
+        text: String,
+    },
+    Key {
+        control: String,
+        key: String,
+        modifiers: Vec<String>,
+    },
+    Scroll {
+        control: String,
+        direction: String,
+        amount: u32,
+    },
+    Focus,
+    Frame {
+        x: i32,
+        y: i32,
+        width: u32,
+        height: u32,
+    },
     PauseVlc,
+}
+
+impl WindowOperation {
+    fn tools(&self) -> Vec<&'static str> {
+        let mut tools = vec!["list_windows", "get_window_state"];
+        match self {
+            Self::Inspect => (),
+            Self::Click(_) | Self::PauseVlc => tools.push("click"),
+            Self::Type { .. } => tools.push("type_text"),
+            Self::Key { .. } => tools.push("press_key"),
+            Self::Scroll { .. } => tools.push("scroll"),
+            Self::Focus => tools.push("bring_to_front"),
+            Self::Frame { .. } => tools.push("set_window_frame"),
+        }
+        tools
+    }
+
+    fn control(&self) -> Option<&str> {
+        match self {
+            Self::Click(control)
+            | Self::Type { control, .. }
+            | Self::Key { control, .. }
+            | Self::Scroll { control, .. } => Some(control),
+            _ => None,
+        }
+    }
 }
 
 struct WindowRequest {
@@ -92,11 +138,57 @@ pub struct ApprovedAction {
 }
 
 impl ApprovedAction {
+    pub(crate) fn read_scope(&self) -> Option<(String, String)> {
+        matches!(self.operation, WindowOperation::Inspect).then(|| {
+            (
+                format!(
+                    "native-read:{}:{}:{}:{}",
+                    self.window.pid,
+                    self.window.window_id,
+                    self.identity.started,
+                    self.window.title
+                ),
+                format!(
+                    "Read controls and visible text in “{}” for up to five minutes",
+                    crate::entertainment::clean_label(&self.window.title)
+                ),
+            )
+        })
+    }
+
     pub fn label(&self) -> String {
         let title = crate::entertainment::clean_label(&self.window.title);
         match &self.operation {
             WindowOperation::Inspect => format!("Inspect controls in “{title}”"),
             WindowOperation::Click(label) => format!("Click “{label}” in “{title}”"),
+            WindowOperation::Type { control, text } => {
+                format!("Type “{text}” into “{control}” in “{title}”")
+            }
+            WindowOperation::Key {
+                control,
+                key,
+                modifiers,
+            } => {
+                let keys = modifiers
+                    .iter()
+                    .map(String::as_str)
+                    .chain(std::iter::once(key.as_str()))
+                    .collect::<Vec<_>>()
+                    .join("+");
+                format!("Press {keys} in “{control}” in “{title}” (temporarily focus this window)")
+            }
+            WindowOperation::Scroll {
+                control,
+                direction,
+                amount,
+            } => format!("Scroll {direction} {amount} steps in “{control}” in “{title}”"),
+            WindowOperation::Focus => format!("Bring “{title}” to the foreground"),
+            WindowOperation::Frame {
+                x,
+                y,
+                width,
+                height,
+            } => format!("Move and resize “{title}” to {x}, {y}, {width}×{height}"),
             WindowOperation::PauseVlc => format!("Pause playback in “{title}”"),
         }
     }
@@ -259,6 +351,19 @@ impl NativeAppDriver {
         })
     }
 
+    pub(crate) fn prepare_operation(
+        &self,
+        window: &str,
+        operation: WindowOperation,
+    ) -> Result<ApprovedAction, String> {
+        self.with_config(|config| {
+            config.prepare(WindowRequest {
+                window: window.into(),
+                operation,
+            })
+        })
+    }
+
     pub fn execute_checked(
         &self,
         approval: &ApprovedAction,
@@ -310,6 +415,86 @@ impl NativeAppDriver {
     }
 }
 
+#[cfg(windows)]
+fn foreground_window() -> Option<u64> {
+    let handle = crate::geometry::foreground_key();
+    (handle != 0).then_some(handle as u64)
+}
+
+#[cfg(target_os = "linux")]
+fn foreground_window() -> Option<u64> {
+    use std::ffi::{c_char, c_int, c_long, c_uchar, c_ulong, c_void};
+    #[link(name = "X11")]
+    extern "C" {
+        fn XOpenDisplay(name: *const c_char) -> *mut c_void;
+        fn XDefaultRootWindow(display: *mut c_void) -> c_ulong;
+        fn XInternAtom(display: *mut c_void, name: *const c_char, only_if_exists: c_int)
+            -> c_ulong;
+        fn XGetWindowProperty(
+            display: *mut c_void,
+            window: c_ulong,
+            property: c_ulong,
+            offset: c_long,
+            length: c_long,
+            delete: c_int,
+            requested: c_ulong,
+            actual: *mut c_ulong,
+            format: *mut c_int,
+            count: *mut c_ulong,
+            remaining: *mut c_ulong,
+            data: *mut *mut c_uchar,
+        ) -> c_int;
+        fn XFree(data: *mut c_void) -> c_int;
+        fn XCloseDisplay(display: *mut c_void) -> c_int;
+    }
+    // The window manager's active-window property contains one native X11 window ID.
+    // This opens a separate, read-only X connection and frees all returned resources.
+    unsafe {
+        let display = XOpenDisplay(std::ptr::null());
+        if display.is_null() {
+            return None;
+        }
+        let root = XDefaultRootWindow(display);
+        let property = XInternAtom(display, c"_NET_ACTIVE_WINDOW".as_ptr(), 1);
+        let mut actual = 0;
+        let mut format = 0;
+        let mut count = 0;
+        let mut remaining = 0;
+        let mut data = std::ptr::null_mut();
+        let status = if property != 0 {
+            XGetWindowProperty(
+                display,
+                root,
+                property,
+                0,
+                1,
+                0,
+                33,
+                &mut actual,
+                &mut format,
+                &mut count,
+                &mut remaining,
+                &mut data,
+            )
+        } else {
+            -1
+        };
+        let result = (status == 0 && actual == 33 && format == 32 && count == 1 && !data.is_null())
+            .then(|| data.cast::<c_ulong>().read() as u64)
+            .filter(|id| *id != 0);
+        if !data.is_null() {
+            XFree(data.cast());
+        }
+        XCloseDisplay(display);
+        result
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn foreground_window() -> Option<u64> {
+    None
+}
+
 fn checked_executable(path: &Path, name: &str) -> Result<PathBuf, String> {
     let path = path
         .canonicalize()
@@ -342,21 +527,34 @@ impl Config {
             |client| read_windows(client, json!({"on_screen_only": true})),
         )?;
         let selector = request.window.to_lowercase();
-        let mut matches = list.windows.into_iter().filter(|window| {
-            window.pid > 0
-                && window.pid != std::process::id()
-                && window.window_id > 0
-                && window.on_screen
-                && !window.title.trim().is_empty()
-                && (window.title.to_lowercase().contains(&selector)
-                    || window.app_name.to_lowercase().trim_end_matches(".exe") == selector)
-        });
-        let window = matches
-            .next()
-            .ok_or("I couldn’t find that window. Open it and use its title in your request.")?;
-        if matches.next().is_some() {
+        let mut matches = list
+            .windows
+            .into_iter()
+            .filter(|window| {
+                window.pid > 0
+                    && window.pid != std::process::id()
+                    && window.window_id > 0
+                    && window.on_screen
+                    && !window.title.trim().is_empty()
+                    && (window.title.to_lowercase().contains(&selector)
+                        || crate::entertainment::clean_label(&window.title).to_lowercase()
+                            == selector
+                        || window.app_name.to_lowercase().trim_end_matches(".exe") == selector)
+            })
+            .collect::<Vec<_>>();
+        if matches.iter().any(|window| {
+            crate::entertainment::clean_label(&window.title).to_lowercase() == selector
+        }) {
+            matches.retain(|window| {
+                crate::entertainment::clean_label(&window.title).to_lowercase() == selector
+            });
+        }
+        if matches.len() > 1 {
             return Err("More than one window matches. Use a more specific window title.".into());
         }
+        let window = matches
+            .pop()
+            .ok_or("I couldn’t find that window. Open it and use its title in your request.")?;
         let identity = process_identity(window.pid)
             .ok_or("I couldn’t verify which application owns that window.")?;
         if matches!(request.operation, WindowOperation::PauseVlc) {
@@ -398,11 +596,8 @@ impl Config {
                 "That application changed. Ask again to approve its current window.".into(),
             );
         }
-        let tools = match &approval.operation {
-            WindowOperation::Inspect => &TOOLS[..2],
-            WindowOperation::Click(_) | WindowOperation::PauseVlc => &TOOLS[..],
-        };
-        self.session(tools, window.permission_scope(), |client| {
+        let tools = approval.operation.tools();
+        self.session(&tools, window.permission_scope(), |client| {
             client.set_cancellation(cancellation);
             let live = read_windows(client, json!({"pid": window.pid, "on_screen_only": true}))?;
             if !live.windows.iter().any(|candidate| {
@@ -496,6 +691,16 @@ struct Window {
     app_name: String,
     #[serde(default, rename = "is_on_screen")]
     on_screen: bool,
+    #[serde(default)]
+    bounds: Option<Bounds>,
+}
+
+#[derive(Clone, Deserialize)]
+struct Bounds {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
 }
 
 impl Window {
@@ -521,25 +726,67 @@ struct Snapshot {
     degraded: bool,
     #[serde(default)]
     truncated: bool,
+    #[serde(default)]
+    observations: Option<Vec<StaticObservation>>,
+}
+
+#[derive(Deserialize)]
+struct StaticObservation {
+    role: String,
+    label: Option<String>,
+    value: Option<String>,
+}
+
+fn nullable_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de> + Default,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
 }
 
 #[derive(Deserialize)]
 struct Element {
     role: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "nullable_default")]
     label: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "nullable_default")]
     enabled: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "nullable_default")]
     actions: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "nullable_default")]
     element_token: String,
+    #[serde(default)]
+    is_password: Option<bool>,
+    #[serde(default)]
+    value: Option<String>,
 }
 
 impl Element {
+    fn sensitive(&self) -> bool {
+        let role = self.role.to_ascii_lowercase();
+        let label = self.label.to_ascii_lowercase();
+        self.is_password == Some(true)
+            || role.contains("password")
+            || [
+                "password",
+                "api key",
+                "access token",
+                "secret key",
+                "private key",
+                "credit card",
+                "security code",
+            ]
+            .iter()
+            .any(|word| label.contains(word))
+    }
+
+    fn addressable(&self) -> bool {
+        self.enabled && !self.element_token.is_empty() && !self.sensitive()
+    }
+
     fn clickable(&self) -> bool {
-        self.enabled
-            && !self.element_token.is_empty()
+        self.addressable()
             && self.actions.iter().any(|action| {
                 matches!(
                     action.to_ascii_lowercase().as_str(),
@@ -557,13 +804,74 @@ fn perform_window_action(
     if matches!(&approval.operation, WindowOperation::PauseVlc) {
         return pause_player(window, call);
     }
+    match &approval.operation {
+        WindowOperation::Focus => {
+            let result = call(
+                "bring_to_front",
+                json!({"pid":window.pid,"window_id":window.window_id}),
+            )?;
+            let verified = result["window_id"]
+                .as_u64()
+                .is_none_or(|id| id == window.window_id)
+                && (0..5).any(|_| {
+                    if foreground_window() == Some(window.window_id) {
+                        return true;
+                    }
+                    std::thread::sleep(Duration::from_millis(80));
+                    false
+                });
+            return Ok(if verified {
+                "I focused the approved window.".into()
+            } else {
+                "I requested that the approved window come to the foreground, but could not independently verify focus.".into()
+            });
+        }
+        WindowOperation::Frame {
+            x,
+            y,
+            width,
+            height,
+        } => {
+            let result = call(
+                "set_window_frame",
+                json!({"pid":window.pid,"window_id":window.window_id,"x":x,"y":y,"width":width,"height":height}),
+            )?;
+            if result["effect"] == "refused" || result["effect"] == "failed" {
+                return Err("The window manager refused the frame change.".into());
+            }
+            let list: WindowList = serde_json::from_value(call(
+                "list_windows",
+                json!({"pid":window.pid,"on_screen_only":true}),
+            )?)
+            .map_err(|_| "I could not verify the changed window frame.")?;
+            let verified = list
+                .windows
+                .iter()
+                .find(|candidate| {
+                    candidate.window_id == window.window_id && candidate.pid == window.pid
+                })
+                .and_then(|candidate| candidate.bounds.as_ref())
+                .is_some_and(|bounds| {
+                    (bounds.x - f64::from(*x)).abs() <= 3.0
+                        && (bounds.y - f64::from(*y)).abs() <= 3.0
+                        && (bounds.width - f64::from(*width)).abs() <= 3.0
+                        && (bounds.height - f64::from(*height)).abs() <= 3.0
+                });
+            return Ok(if verified {
+                format!("I verified the window frame at {x}, {y}, {width}×{height}.")
+            } else {
+                "I requested a window frame change, but the resulting bounds did not match.".into()
+            });
+        }
+        _ => {}
+    }
     let mut args = json!({"pid": window.pid, "window_id": window.window_id,
                           "tree_format": "elements", "include_screenshot": false,
                           "max_elements": 250, "timeout_ms": 3000});
-    if let WindowOperation::Click(label) = &approval.operation {
+    if let Some(label) = approval.operation.control() {
         args["query"] = json!(label);
     }
-    let state: Snapshot = serde_json::from_value(call("get_window_state", args)?)
+    let state: Snapshot = serde_json::from_value(call("get_window_state", args.clone())?)
         .map_err(|_| "Cua Driver couldn’t read this window’s controls.")?;
     if state.pid != window.pid
         || state.window_id != window.window_id
@@ -575,31 +883,160 @@ fn perform_window_action(
         return Err("This window didn’t expose its accessibility controls.".into());
     }
     match &approval.operation {
-        WindowOperation::PauseVlc => unreachable!(),
+        WindowOperation::PauseVlc | WindowOperation::Focus | WindowOperation::Frame { .. } => {
+            unreachable!()
+        }
         WindowOperation::Inspect => {
             let labels: std::collections::BTreeSet<_> = state
                 .elements
                 .iter()
-                .filter(|element| element.clickable())
+                .filter(|element| element.addressable())
                 .map(|element| {
-                    crate::entertainment::clean_label(
+                    let label = crate::entertainment::clean_label(
                         element.label.lines().next().unwrap_or_default(),
-                    )
+                    );
+                    if label.is_empty() {
+                        return label;
+                    }
+                    let role = crate::entertainment::clean_label(&element.role);
+                    format!("{label} ({role})")
                 })
                 .filter(|label| !label.is_empty())
                 .take(25)
                 .collect();
-            if labels.is_empty() {
-                return Ok("I couldn’t find any clickable controls in this window.".into());
+            let text = state
+                .observations
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|item| !item.role.to_ascii_lowercase().contains("password"))
+                .filter_map(|item| item.label.or(item.value))
+                .map(|value| crate::entertainment::clean_label(&value))
+                .filter(|value| !value.is_empty())
+                .take(15)
+                .collect::<Vec<_>>();
+            if labels.is_empty() && text.is_empty() {
+                return Ok(
+                    "I couldn’t find any accessible controls or visible text in this window."
+                        .into(),
+                );
             }
             Ok(format!(
-                "Clickable controls I found:\n{}",
+                "Accessible controls I found{}:\n{}\nVisible text: {}",
+                if state.truncated {
+                    " (partial list)"
+                } else {
+                    ""
+                },
                 labels
                     .into_iter()
                     .map(|label| format!("• {label}"))
                     .collect::<Vec<_>>()
-                    .join("\n")
+                    .join("\n"),
+                text.join(" · ")
             ))
+        }
+        WindowOperation::Type { control, text }
+        | WindowOperation::Key {
+            control, key: text, ..
+        }
+        | WindowOperation::Scroll {
+            control,
+            direction: text,
+            ..
+        } => {
+            if state.truncated {
+                return Err(
+                    "The window returned an incomplete control list. Narrow the target.".into(),
+                );
+            }
+            let mut matches = state.elements.iter().filter(|element| {
+                element.addressable()
+                    && element
+                        .label
+                        .lines()
+                        .next()
+                        .is_some_and(|label| label.trim().eq_ignore_ascii_case(control))
+            });
+            let target = matches
+                .next()
+                .ok_or("No enabled accessible control matched the exact label.")?;
+            if matches.next().is_some() {
+                return Err("More than one control matched that label.".into());
+            }
+            let mut arguments = json!({"pid":window.pid,"window_id":window.window_id,
+                "element_token":target.element_token,"ui_tree_revision":state.ui_tree_revision,"delivery_mode":"background"});
+            let tool = match &approval.operation {
+                WindowOperation::Type { .. } => {
+                    let role = target.role.to_ascii_lowercase();
+                    if !["text", "entry", "edit", "document", "input", "combo"]
+                        .iter()
+                        .any(|word| role.contains(word))
+                    {
+                        return Err("Choose an observed editable text control.".into());
+                    }
+                    arguments["text"] = json!(text);
+                    arguments["literal"] = json!(true);
+                    "type_text"
+                }
+                WindowOperation::Key { modifiers, .. } => {
+                    arguments["key"] = json!(text);
+                    arguments["modifiers"] = json!(modifiers);
+                    arguments["delivery_mode"] = json!("foreground");
+                    "press_key"
+                }
+                WindowOperation::Scroll { amount, .. } => {
+                    arguments["direction"] = json!(text);
+                    arguments["amount"] = json!(amount);
+                    "scroll"
+                }
+                _ => unreachable!(),
+            };
+            let result = call(tool, arguments)?;
+            match result["effect"].as_str() {
+                Some("confirmed" | "unverifiable" | "suspected_noop") => {
+                    if matches!(
+                        approval.operation,
+                        WindowOperation::Type { .. } | WindowOperation::Scroll { .. }
+                    ) {
+                        let after: Snapshot =
+                            serde_json::from_value(call("get_window_state", args)?)
+                                .map_err(|_| "Could not verify the text control.")?;
+                        if after.pid == window.pid
+                            && after.window_id == window.window_id
+                            && after.window_title == window.title
+                            && !after.degraded
+                            && !after.truncated
+                        {
+                            let changed = after
+                                .elements
+                                .iter()
+                                .find(|element| {
+                                    element.addressable()
+                                        && element.label.lines().next().is_some_and(|label| {
+                                            label.trim().eq_ignore_ascii_case(control)
+                                        })
+                                })
+                                .and_then(|element| element.value.as_deref())
+                                .is_some_and(|value| {
+                                    target.value.as_deref() != Some(value)
+                                        && (!matches!(
+                                            approval.operation,
+                                            WindowOperation::Type { .. }
+                                        ) || value.contains(text))
+                                });
+                            if changed {
+                                return Ok(format!("I verified the {tool} action on “{control}”."));
+                            }
+                        }
+                    }
+                    Ok(format!(
+                        "I sent the {tool} action to “{control}”, but could not verify the effect."
+                    ))
+                }
+                _ => Err(
+                    "Cua Driver did not confirm action delivery to the approved control.".into(),
+                ),
+            }
         }
         WindowOperation::Click(label) => {
             if state.truncated {
@@ -809,6 +1246,92 @@ mod tests {
         }
         native.disconnect();
         assert!(native.execute(&approval).contains("disconnected"));
+    }
+
+    #[test]
+    #[ignore = "requires the Cua Driver and native input fixture"]
+    fn real_driver_targets_text_keyboard_scroll_and_window_frame() {
+        let driver = PathBuf::from(std::env::var_os("LYNN_TEST_CUA_DRIVER").unwrap());
+        let effect = PathBuf::from(std::env::var_os("LYNN_TEST_NATIVE_EFFECT").unwrap());
+        let native = NativeAppDriver::enabled(&driver, None).unwrap();
+        let title = "Lynn test fixture";
+        let execute = |operation| {
+            let approval = native.prepare_operation(title, operation).unwrap();
+            let result = native
+                .execute_checked(&approval, Arc::new(AtomicBool::new(false)))
+                .unwrap();
+            eprintln!("Native operation: {result}");
+            result
+        };
+        let inspected = execute(WindowOperation::Inspect);
+        assert!(inspected.contains("Report title"), "{inspected}");
+        assert!(
+            inspected.contains("Scrollable list") || inspected.contains("List scrollbar"),
+            "{inspected}"
+        );
+        execute(WindowOperation::Type {
+            control: "Report title".into(),
+            text: "Lynn fixture text".into(),
+        });
+        for _ in 0..20 {
+            if effect.with_extension("text").is_file() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert_eq!(
+            std::fs::read_to_string(effect.with_extension("text")).unwrap(),
+            "Lynn fixture text"
+        );
+        execute(WindowOperation::Key {
+            control: "Report title".into(),
+            key: "enter".into(),
+            modifiers: vec![],
+        });
+        for _ in 0..20 {
+            if effect.with_extension("key").is_file() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert_eq!(
+            std::fs::read_to_string(effect.with_extension("key")).unwrap(),
+            "enter"
+        );
+        execute(WindowOperation::Scroll {
+            control: "List scrollbar".into(),
+            direction: "down".into(),
+            amount: 5,
+        });
+        for _ in 0..20 {
+            if effect.with_extension("scroll").is_file() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(
+            std::fs::read_to_string(effect.with_extension("scroll"))
+                .unwrap()
+                .parse::<i32>()
+                .unwrap()
+                > 0
+        );
+        let focused = execute(WindowOperation::Focus);
+        assert!(focused.starts_with("I focused"), "{focused}");
+        let framed = execute(WindowOperation::Frame {
+            x: 50,
+            y: 40,
+            width: 420,
+            height: 280,
+        });
+        assert!(framed.starts_with("I verified"), "{framed}");
+        let current = native.prepare_inspection(title).unwrap();
+        let bounds = current.window.bounds.unwrap();
+        assert!(
+            (bounds.width - 420.0).abs() <= 3.0 && (bounds.height - 280.0).abs() <= 3.0,
+            "Unexpected window dimensions"
+        );
+        native.disconnect();
     }
 
     fn snapshot(label: &str) -> Value {

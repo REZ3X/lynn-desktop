@@ -1,6 +1,6 @@
 # Native app control
 
-Lynn can inspect accessible controls and click a named control in a native window you approve. She can also pause VLC and check whether playback paused. Native app control uses Cua Driver locally. Playwright still handles the browser pilot.
+Lynn can inspect accessible controls, click, type, use keyboard shortcuts, scroll, focus and move or resize a native window you approve. She can also pause VLC and check whether playback paused. Native app control uses Cua Driver locally. Playwright still handles the browser pilot.
 
 ## Enable native app control
 
@@ -24,11 +24,12 @@ You can append the browser options to enable Playwright in the same run. [Browse
 
 ## Approve a window action
 
-- **“Inspect controls in Calculator.”** After approval, Lynn lists the clickable controls the window exposes.
+- **“Inspect controls in Calculator.”** After approval, Lynn lists accessible controls and exposed visible text.
 - **“Click Clear in Calculator.”** Use the exact accessible label from the list. Confirm the named control and window in the chat.
+- **Task mode:** Ask Lynn to enter ordinary text into an identified field, scroll a named list, or bring a specific application window forward. Confirm the requested action and target.
 - **“Pause VLC.”** Start playing media in one VLC window, then approve the pause request.
 
-Use a more specific window title if several windows match. Each approval covers one request and expires after two minutes. Choose **Cancel** to dismiss it, or **Disconnect native app control** in the tray to turn off the driver for the session. Screen sharing is independent of window control.
+Use a more specific window title if several windows match. Individual approval requests expire after two minutes. In Task mode, you can explicitly allow repeated reads of one exact window for five minutes. Every input or window-management action requires its own approval. Choose **Cancel** to dismiss it, or **Disconnect native app control** in the tray to turn off the driver for the session. Screen sharing is independent of window control.
 
 Lynn lists window titles locally to match your request. After approval she checks the process and window again. Cua Driver receives permission for that window ID and reads its accessibility tree without a screenshot. If a click was sent and the effect is uncertain, Lynn reports it as unverified.
 

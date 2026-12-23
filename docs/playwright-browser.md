@@ -1,6 +1,6 @@
 # Browser control with Playwright MCP
 
-Lynn can open, find, and play YouTube videos in your existing Chrome or Edge profile. Playwright MCP runs locally. On the first browser action, approve the Playwright connection and choose the tabs to share. You can reuse your signed-in profile. Use **Disconnect browser control** in Lynn’s tray menu to end the connection.
+Lynn can open, find, and play YouTube videos in your existing Chrome or Edge profile. In Task mode she can also navigate to approved HTTP or HTTPS pages, read visible accessible content, fill ordinary input fields, click observed controls and scroll a selected tab. Playwright MCP runs locally. On the first browser action, approve the Playwright connection and choose the tabs to share. You can reuse your signed-in profile. Use **Disconnect browser control** in Lynn’s tray menu to end the connection.
 
 ## Connect your browser
 
@@ -32,6 +32,8 @@ Replace the executable path with your installed copy of Lynn. Use `chrome` for C
 - “Open YouTube and open Blender tutorials.” Lynn can open search results for you to pick from.
 
 If YouTube asks for consent or sign-in, complete that step in the browser. Lynn confirms playback after the requested video’s clock advances outside an ad. Otherwise, she reports what she opened and leaves playback control with you.
+
+In Task mode, ask Lynn to find a page, read a visible article or fill an ordinary form field. She discovers available tabs, verifies their identities before acting, and asks before interacting with your selected target. A new or redirected destination needs a fresh observation and approval. Complete sign-in, credential entry and payment steps yourself. Browser control works with the tabs shared with the Playwright connection.
 
 ## Use a dedicated browser
 

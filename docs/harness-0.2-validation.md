@@ -94,7 +94,7 @@ Add results here as implementation proceeds. Preserve reproducible test commands
 | Milestone | Commit | Automated tests | Real provider tests | Native desktop tests | Status |
 | --- | --- | --- | --- | --- | --- |
 | v0.2.0 | `7159153` | 71 Rust tests on Linux, 18 frontend tests, UI task fixture, provider adapter fixtures, distribution CI | Separate live validation | Linux X11 cross-connector fixture and signed upgrade. Both Windows installer smoke tests passed. | [Published](https://github.com/REZ3X/lynn-desktop/releases/tag/v0.2.0) |
-| v0.2.1 | Pending | Pending | Pending | Pending | Planned |
+| v0.2.1 | Release candidate | Linux locked suite, real Cua and Playwright fixtures, scoped-grant and report tests, Windows cross-check | Separate live validation | Linux X11 real task and report fixture | Release verification in progress |
 | v0.2.2 | Pending | Pending | Pending | Pending | Planned |
 | v0.2.3 | Pending | Pending | Pending | Pending | Planned |
 
@@ -108,3 +108,12 @@ The Linux integration uses the real pinned Playwright MCP server, controlled You
 - A disposable Ubuntu 22.04 X11 desktop upgraded the published v0.1.25 AppImage through the tray updater using the public Grow endpoint. The upgraded file matched the v0.2.0 SHA-256 sidecar. Lynn restarted with her new tray icon, retained Pause roaming and Quiet mode, and displayed her signed-out avatar preview.
 - Independently streamed and hashed all three public downloads. Verified their SHA-256 sidecars and updater signature assets, the [live homepage](https://lynn.rejaka.id/), [release page](https://lynn.rejaka.id/releases), [task and browser guide](https://lynn.rejaka.id/guide), the shared character artwork and favicon, and Grow update metadata for Windows and Linux.
 - [AppImageHub refresh PR #14172](https://github.com/AppImage/appimage.github.io/pull/14172) passed against the published v0.2.0 AppImage and merged. The [generated catalog entry](https://github.com/AppImage/appimage.github.io/blob/69db1a0387a5eb0d4dd3111f48ce12d273f596a8/apps/lynn-desktop.md) contains the new summary, full description, screenshot, category and release information. The extracted 128-pixel icon exactly matches Lynn's source artwork. The public catalog page subsequently deployed the new icon, summary and task-card screenshot. The v0.2.1 plan calls for a broader desktop screenshot.
+
+
+### v0.2.1 release candidate evidence
+
+- The Linux X11 fixture verified typed text, pressed Enter, scrolling, active-window focus, and window frame readback using Cua Driver 0.73.7, with independent Qt state for text, key and scroll effects.
+- The pinned Playwright MCP 0.0.87 fixture navigated a controlled page, read its accessibility tree, filled an input, clicked and observed the result, scrolled, and rejected use of a foreign task target and an unauthorized redirected site.
+- The Linux Rust suite passed 72 tests, including expiry, expansion and revocation of repeated-read grants. Windows Rust cross-compilation passed. The React issue reporter fixture preserved media and the submission ID across a failed report and reload.
+- [Grow implementation](https://github.com/REZ3X/lynn-grow/commit/05f80ad) passed 11 tests and submitted text-only and synthetic media reports to the private GitHub fixture, returning the existing issue on retry. The service's live update and health endpoints remained available after deployment. Production report delivery requires the dedicated GitHub App installation and credential.
+- The [catalog screenshot](https://lynn.rejaka.id/media/previews/lynn-desktop-v0.2.1.png) was captured in a native Linux 1280×800 X11 desktop with Lynn’s actual v0.2.1 UI and a controlled task demonstration. The screenshot URL is deployed by [site commit 84e8212](https://github.com/REZ3X/lynn-site/commit/84e8212). AppStream validation and independent image byte comparison passed. The AppImageHub refresh is a post-publication step.

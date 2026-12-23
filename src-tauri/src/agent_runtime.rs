@@ -150,12 +150,16 @@ pub struct Run {
     pub tool_budget: usize,
     pub message: String,
     pub approval: Option<Approval>,
+    #[serde(default)]
+    pub grants: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Approval {
     pub id: String,
     pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeat_scope: Option<String>,
 }
 
 impl Run {
@@ -175,12 +179,14 @@ impl Run {
             tool_budget: MAX_TOOL_CALLS,
             message: String::new(),
             approval: None,
+            grants: Vec::new(),
         }
     }
 
     pub fn terminal(&mut self, status: Status, message: impl Into<String>) {
         self.status = status;
         self.approval = None;
+        self.grants.clear();
         self.message = message.into();
     }
 
@@ -231,10 +237,23 @@ pub enum Tool {
     FindWindows,
     InspectWindow,
     ClickWindow,
+    TypeWindow,
+    KeyWindow,
+    ScrollWindow,
+    FocusWindow,
+    FrameWindow,
     LaunchApp,
     MediaStatus,
     MediaControl,
     FocusTab,
+    BrowserTabs,
+    BrowserNavigate,
+    BrowserRead,
+    BrowserClick,
+    BrowserFill,
+    BrowserScroll,
+    BrowserFocus,
+    ObserveSharedView,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -268,6 +287,33 @@ pub enum Action {
         window: String,
         control: String,
     },
+    TypeWindow {
+        window: String,
+        control: String,
+        text: String,
+    },
+    KeyWindow {
+        window: String,
+        control: String,
+        key: String,
+        modifiers: Vec<String>,
+    },
+    ScrollWindow {
+        window: String,
+        control: String,
+        direction: String,
+        amount: u32,
+    },
+    FocusWindow {
+        window: String,
+    },
+    FrameWindow {
+        window: String,
+        x: i32,
+        y: i32,
+        width: u32,
+        height: u32,
+    },
     LaunchApp {
         app: String,
     },
@@ -281,6 +327,31 @@ pub enum Action {
     FocusTab {
         title: String,
     },
+    BrowserTabs,
+    BrowserNavigate {
+        url: String,
+    },
+    BrowserRead {
+        tab_id: String,
+    },
+    BrowserClick {
+        tab_id: String,
+        reference: String,
+    },
+    BrowserFill {
+        tab_id: String,
+        reference: String,
+        text: String,
+    },
+    BrowserScroll {
+        tab_id: String,
+        direction: String,
+        amount: u32,
+    },
+    BrowserFocus {
+        tab_id: String,
+    },
+    ObserveSharedView,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -292,14 +363,24 @@ pub enum FinishStatus {
 }
 
 impl Action {
-    fn changes_state(&self) -> bool {
+    pub(crate) fn changes_state(&self) -> bool {
         matches!(
             self,
             Self::PlayYoutube { .. }
                 | Self::ClickWindow { .. }
+                | Self::TypeWindow { .. }
+                | Self::KeyWindow { .. }
+                | Self::ScrollWindow { .. }
+                | Self::FocusWindow { .. }
+                | Self::FrameWindow { .. }
                 | Self::LaunchApp { .. }
                 | Self::MediaControl { .. }
                 | Self::FocusTab { .. }
+                | Self::BrowserNavigate { .. }
+                | Self::BrowserClick { .. }
+                | Self::BrowserFill { .. }
+                | Self::BrowserScroll { .. }
+                | Self::BrowserFocus { .. }
         )
     }
 
@@ -313,10 +394,35 @@ impl Action {
             Self::FindWindows { query } => format!("Find windows matching {query}"),
             Self::InspectWindow { window } => format!("Inspect controls in {window}"),
             Self::ClickWindow { window, control } => format!("Click {control} in {window}"),
+            Self::TypeWindow {
+                window, control, ..
+            } => format!("Type into {control} in {window}"),
+            Self::KeyWindow {
+                window,
+                control,
+                key,
+                ..
+            } => format!("Press {key} in {control} in {window}"),
+            Self::ScrollWindow {
+                window,
+                control,
+                direction,
+                ..
+            } => format!("Scroll {direction} in {control} in {window}"),
+            Self::FocusWindow { window } => format!("Focus {window}"),
+            Self::FrameWindow { window, .. } => format!("Move and resize {window}"),
             Self::LaunchApp { app } => format!("Open {app}"),
             Self::MediaStatus { target } => format!("Read media status for {target}"),
             Self::MediaControl { target, operation } => format!("{operation} playback in {target}"),
             Self::FocusTab { title } => format!("Switch to browser tab {title}"),
+            Self::BrowserTabs => "Discover connected browser tabs".into(),
+            Self::BrowserNavigate { url } => format!("Open {url}"),
+            Self::BrowserRead { .. } => "Read approved browser tab".into(),
+            Self::BrowserClick { .. } => "Click approved browser control".into(),
+            Self::BrowserFill { .. } => "Fill approved browser control".into(),
+            Self::BrowserScroll { direction, .. } => format!("Scroll browser {direction}"),
+            Self::BrowserFocus { .. } => "Focus approved browser tab".into(),
+            Self::ObserveSharedView => "Observe the selected shared screen source".into(),
         }
     }
 }
@@ -332,10 +438,23 @@ impl Tool {
             Self::FindWindows => "find_windows",
             Self::InspectWindow => "inspect_window",
             Self::ClickWindow => "click_window",
+            Self::TypeWindow => "type_window",
+            Self::KeyWindow => "key_window",
+            Self::ScrollWindow => "scroll_window",
+            Self::FocusWindow => "focus_window",
+            Self::FrameWindow => "frame_window",
             Self::LaunchApp => "launch_app",
             Self::MediaStatus => "media_status",
             Self::MediaControl => "media_control",
             Self::FocusTab => "focus_tab",
+            Self::BrowserTabs => "browser_tabs",
+            Self::BrowserNavigate => "browser_navigate",
+            Self::BrowserRead => "browser_read",
+            Self::BrowserClick => "browser_click",
+            Self::BrowserFill => "browser_fill",
+            Self::BrowserScroll => "browser_scroll",
+            Self::BrowserFocus => "browser_focus",
+            Self::ObserveSharedView => "observe_shared_view",
         }
     }
 
@@ -361,6 +480,16 @@ impl Tool {
                 json!({"window":string("Exact observed window title or requested application.")})),
             Self::ClickWindow => ("Click a named accessible control in an approved native window.",
                 json!({"window":string("Exact window title."),"control":string("Observed accessible control label.")})),
+            Self::TypeWindow => ("Type ordinary text into an exact observed editable control after user approval. Never use this for credentials.",
+                json!({"window":string("Exact observed window title."),"control":string("Exact accessible control label."),"text":string("Text to type, at most 1000 characters.")})),
+            Self::KeyWindow => ("Send a supported key or keyboard shortcut to a named observed control after user approval.",
+                json!({"window":string("Exact observed window title."),"control":string("Exact accessible control label."),"key":string("Key name, such as tab, enter, backspace, arrow keys, f1-f12, or a single ASCII character."),"modifiers":{"type":"array","items":{"type":"string","enum":["ctrl","shift","alt"]}}})),
+            Self::ScrollWindow => ("Scroll a named accessible area in an approved window.",
+                json!({"window":string("Exact observed window title."),"control":string("Exact accessible control label."),"direction":{"type":"string","enum":["up","down","left","right"]},"amount":{"type":"integer"}})),
+            Self::FocusWindow => ("Bring an exact observed native window to the foreground after approval.",
+                json!({"window":string("Exact observed window title.")})),
+            Self::FrameWindow => ("Move and resize an exact observed native window to the requested desktop bounds after approval.",
+                json!({"window":string("Exact observed window title."),"x":{"type":"integer"},"y":{"type":"integer"},"width":{"type":"integer"},"height":{"type":"integer"}})),
             Self::LaunchApp => ("Open an installed application identified by name, with user approval; verify its window.",
                 json!({"app":string("Application name, without arguments or executable path.")})),
             Self::MediaStatus => ("Read the current native media playback status.",
@@ -369,6 +498,22 @@ impl Tool {
                 json!({"target":string("Exact observed player name."),"operation":{"type":"string","enum":["pause","resume","next","previous"]}})),
             Self::FocusTab => ("Focus a matching entertainment tab after approval.",
                 json!({"title":string("Exact title or service name.")})),
+            Self::BrowserTabs => ("Discover currently connected browser tabs, with user approval. Returns task-scoped tab IDs.",
+                json!({})),
+            Self::BrowserNavigate => ("Open an approved HTTP or HTTPS URL in a new browser tab. Obtain its task-scoped ID from the result.",
+                json!({"url":string("Exact destination URL.")})),
+            Self::BrowserRead => ("Read visible accessibility content and control references in an approved browser tab.",
+                json!({"tab_id":string("Task-scoped tab ID returned by browser_tabs or browser_navigate.")})),
+            Self::BrowserClick => ("Click a current observed browser control after specific user approval. Read the tab again before a subsequent action.",
+                json!({"tab_id":string("Observed tab ID."),"reference":string("Exact control reference from browser_read.")})),
+            Self::BrowserFill => ("Fill an ordinary accessible input with requested text after user approval, without submitting the form. Never fill credentials.",
+                json!({"tab_id":string("Observed tab ID."),"reference":string("Exact control reference from browser_read."),"text":string("Text to enter.")})),
+            Self::BrowserScroll => ("Scroll the approved browser page and verify its position changed.",
+                json!({"tab_id":string("Observed tab ID."),"direction":{"type":"string","enum":["up","down"]},"amount":{"type":"integer"}})),
+            Self::BrowserFocus => ("Select the exact observed browser tab after approval.",
+                json!({"tab_id":string("Observed tab ID.")})),
+            Self::ObserveSharedView => ("Request one fresh image of the currently user-selected shared screen source. Use only when accessibility and browser observations are insufficient. Requires explicit approval.",
+                json!({})),
         };
         let required = properties.as_object().unwrap().keys().collect::<Vec<_>>();
         json!({"type":"function","name":self.name(),"description":description,"strict":true,
@@ -438,6 +583,82 @@ impl Registry {
             Action::ClickWindow { window, control } => {
                 valid_text(window, 120) && valid_text(control, 100)
             }
+            Action::TypeWindow {
+                window,
+                control,
+                text,
+            } => valid_text(window, 120) && valid_text(control, 100) && valid_text(text, 1000),
+            Action::KeyWindow {
+                window,
+                control,
+                key,
+                modifiers,
+            } => {
+                valid_text(window, 120)
+                    && valid_text(control, 100)
+                    && (key.len() == 1 && key.as_bytes()[0].is_ascii_graphic()
+                        || matches!(
+                            key.as_str(),
+                            "enter"
+                                | "return"
+                                | "tab"
+                                | "escape"
+                                | "space"
+                                | "backspace"
+                                | "delete"
+                                | "insert"
+                                | "home"
+                                | "end"
+                                | "pageup"
+                                | "pagedown"
+                                | "up"
+                                | "down"
+                                | "left"
+                                | "right"
+                                | "f1"
+                                | "f2"
+                                | "f3"
+                                | "f4"
+                                | "f5"
+                                | "f6"
+                                | "f7"
+                                | "f8"
+                                | "f9"
+                                | "f10"
+                                | "f11"
+                                | "f12"
+                        ))
+                    && modifiers.len() <= 3
+                    && modifiers
+                        .iter()
+                        .all(|item| matches!(item.as_str(), "ctrl" | "shift" | "alt"))
+                    && modifiers.iter().collect::<HashSet<_>>().len() == modifiers.len()
+            }
+            Action::ScrollWindow {
+                window,
+                control,
+                direction,
+                amount,
+            } => {
+                valid_text(window, 120)
+                    && valid_text(control, 100)
+                    && matches!(direction.as_str(), "up" | "down" | "left" | "right")
+                    && (1..=20).contains(amount)
+            }
+            Action::FocusWindow { window } => valid_text(window, 120),
+            Action::FrameWindow {
+                window,
+                x,
+                y,
+                width,
+                height,
+            } => {
+                valid_text(window, 120)
+                    && (-16384..=16384).contains(x)
+                    && (-16384..=16384).contains(y)
+                    && (100..=8192).contains(width)
+                    && (100..=8192).contains(height)
+            }
             Action::LaunchApp { app } => {
                 valid_text(app, 80)
                     && app
@@ -450,6 +671,35 @@ impl Registry {
                     && matches!(operation.as_str(), "pause" | "resume" | "next" | "previous")
             }
             Action::FocusTab { title } => valid_text(title, 120),
+            Action::BrowserTabs => true,
+            Action::BrowserNavigate { url } => {
+                valid_text(url, 2048) && crate::mcp_browser::web_url(url).is_some()
+            }
+            Action::BrowserRead { tab_id } | Action::BrowserFocus { tab_id } => {
+                uuid::Uuid::parse_str(tab_id).is_ok()
+            }
+            Action::BrowserClick { tab_id, reference } => {
+                uuid::Uuid::parse_str(tab_id).is_ok() && valid_text(reference, 18)
+            }
+            Action::BrowserFill {
+                tab_id,
+                reference,
+                text,
+            } => {
+                uuid::Uuid::parse_str(tab_id).is_ok()
+                    && valid_text(reference, 18)
+                    && valid_text(text, 1000)
+            }
+            Action::BrowserScroll {
+                tab_id,
+                direction,
+                amount,
+            } => {
+                uuid::Uuid::parse_str(tab_id).is_ok()
+                    && matches!(direction.as_str(), "up" | "down")
+                    && (1..=10).contains(amount)
+            }
+            Action::ObserveSharedView => true,
             Action::CompleteStep { .. } => true,
         };
         valid
