@@ -56,3 +56,12 @@ References — [Tauri AppImage configuration](https://v2.tauri.app/reference/con
 4. Record the refresh PR, status, and verification evidence in the release record. Catalog publication is an upstream process, so track the post-release refresh until the public listing reflects the new artwork and metadata.
 
 Preserve the AppImage's offline startup and the existing Tauri signed update flow through these packaging changes.
+
+## Catalog screenshot refresh for v0.2.1
+
+The live AppImageHub listing uses the default screenshot URL from Lynn's packaged AppStream metadata. The current `/media/previews/lynn-tasks.png` is a close-up of the task card, which serves the website guide. The catalog needs a representative desktop screenshot that shows the companion experience. [Catalog screenshot selection](https://github.com/AppImage/appimage.github.io/blob/master/code/worker.sh#L868-L877)
+
+1. Capture a wide, readable screenshot from the actual v0.2.1 Linux app in a clean desktop session. Show Lynn's full animated character beside her chat or task interface, with a relevant application visible in the background. Use a controlled demonstration and remove private content, credentials, and test artifacts from the scene.
+2. Publish a separate, versioned image in the website repository, such as `/media/previews/lynn-desktop-v0.2.1.png`. Use a consistent product caption and verify the public URL before packaging.
+3. Set that URL and caption as the default screenshot in `src-tauri/linux/app.lynn.desktop.appdata.xml` and update the release metadata for v0.2.1. Validate the extracted metadata and image URL during release preparation.
+4. After publication, request `/retest` on the latest applicable AppImageHub PR. Verify the generated entry, the new screenshot, and the public catalog page after its upstream deployment. Record the refresh PR and any remaining deployment status.

@@ -192,7 +192,7 @@ Versions are proposed release targets. Each milestone advances only after the ma
 | Target | Scope | Exit outcome |
 | --- | --- | --- |
 | v0.2.0 — core harness | Agent loop, typed registry, task breakdown, persistent state, permissions, task UI, initial Cua/Playwright integration, character-based app and website icon, and AppImage metadata. | The same provider-neutral loop handles distinct multi-step requests and verifies outcomes across connectors. All packages and the public website carry Lynn’s new identity, with catalog refresh verified after publication. |
-| v0.2.1 — desktop and browser expansion | Richer native and browser primitives, visual fallback, application launch/management, error recovery, and tray-based issue reporting through Grow. | Lynn completes broader application tasks on Windows and supported Linux desktops with target-specific authorization. Users can submit bug reports with media and receive a GitHub issue link from the app. |
+| v0.2.1 — desktop and browser expansion | Richer native and browser primitives, visual fallback, application launch/management, error recovery, tray-based issue reporting through Grow, and an updated AppImage catalog screenshot. | Lynn completes broader application tasks on Windows and supported Linux desktops with target-specific authorization. Users can submit bug reports with media and receive a GitHub issue link from the app. The catalog shows Lynn in her desktop environment. |
 | v0.2.2 — Chibi Lynn | Local sub-agent coordinator, isolated context, shared budgets, parallel read-only tasks, evidence-based aggregation, and live task-tree controls. | Lynn delegates at least two independent subtasks, consumes their results, and completes a run with observable child cancellation and failure recovery. |
 | v0.2.3 — extensibility | User-approved MCP connector configuration, scoped filesystem and document tools, capability discovery improvements, and connector lifecycle UI. | A fixture and at least one independently configured MCP connector can be used in a real multi-step task. |
 | Later 0.2.x — sustained tasks | Reusable routines, task restart/resume, richer monitoring, and opt-in scheduled or unattended work subject to provider limits. | Long tasks and routines can recover safely, retain state, and report outcomes without repeated actions or unapproved effects. |
@@ -231,7 +231,8 @@ Versions are proposed release targets. Each milestone advances only after the ma
 - [ ] H3.4 Evaluate scoped task approvals with target/action boundaries, expiry, and visible revocation. Run real native and browser scenarios.
 - [ ] H3.5 Add the tray report window, template-aligned fields, optional diagnostics, image and video selection, review, upload progress, retry and the issue receipt. Keep reporting available while signed out.
 - [ ] H3.6 Extend Grow with a report submission endpoint, limits, abuse prevention, idempotent retries, and a dedicated GitHub credential. Verify the actual media-upload mechanism and preserve the signed update API.
-- [ ] H3.7 Update the GitHub bug report form with an explicit attachment input, verify the complete desktop-to-Grow-to-GitHub flow on both platforms, and complete the v0.2.1 gates.
+- [ ] H3.7 Update the GitHub bug report form with an explicit attachment input and verify the complete desktop-to-Grow-to-GitHub flow on both platforms.
+- [ ] H3.8 Capture a representative Linux desktop screenshot with Lynn and her task interface, publish it on the website, update the default AppStream screenshot, and request a catalog refresh after release. Follow the [screenshot refresh plan](branding-0.2.md#catalog-screenshot-refresh-for-v021) and complete the v0.2.1 verification gates.
 
 **H4 — Sub-agent orchestration (v0.2.2)**
 
