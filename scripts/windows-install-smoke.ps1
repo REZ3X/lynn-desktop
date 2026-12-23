@@ -6,15 +6,49 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 Add-Type @'
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using System.Text;
 
 public static class LynnInstallWindow {
+    private delegate bool EnumWindowsCallback(IntPtr window, IntPtr data);
+    [DllImport("user32.dll")]
+    private static extern bool EnumWindows(EnumWindowsCallback callback, IntPtr data);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    public static extern IntPtr FindWindow(string className, string windowName);
+    private static extern int GetWindowText(IntPtr window, StringBuilder text, int length);
     [DllImport("user32.dll")]
-    public static extern bool IsWindowVisible(IntPtr window);
+    private static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll")]
-    public static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+    private static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+
+    private static string Title(IntPtr window) {
+        var title = new StringBuilder(512);
+        GetWindowText(window, title, title.Capacity);
+        return title.ToString();
+    }
+
+    public static IntPtr FindVisible(uint processId, string title) {
+        IntPtr result = IntPtr.Zero;
+        EnumWindows((window, data) => {
+            uint owner;
+            GetWindowThreadProcessId(window, out owner);
+            if (owner != processId || !IsWindowVisible(window) || Title(window) != title) return true;
+            result = window;
+            return false;
+        }, IntPtr.Zero);
+        return result;
+    }
+
+    public static string[] Describe(uint processId) {
+        var windows = new List<string>();
+        EnumWindows((window, data) => {
+            uint owner;
+            GetWindowThreadProcessId(window, out owner);
+            if (owner == processId) windows.Add(String.Format("visible={0} title={1}", IsWindowVisible(window), Title(window)));
+            return true;
+        }, IntPtr.Zero);
+        return windows.ToArray();
+    }
 }
 '@
 $installDir = Join-Path $env:RUNNER_TEMP 'lynn-native-install'
@@ -42,11 +76,8 @@ try {
         Start-Sleep -Milliseconds 250
         $instance.Refresh()
         if ($instance.HasExited) { throw "The installed application exited with code $($instance.ExitCode)." }
-        $window = [LynnInstallWindow]::FindWindow($null, 'Lynn')
-        if ($window -eq [IntPtr]::Zero -or -not [LynnInstallWindow]::IsWindowVisible($window)) { continue }
-        [uint32] $windowProcess = 0
-        [void] [LynnInstallWindow]::GetWindowThreadProcessId($window, [ref] $windowProcess)
-        if ($windowProcess -ne $instance.Id) { continue }
+        $window = [LynnInstallWindow]::FindVisible($instance.Id, 'Lynn')
+        if ($window -eq [IntPtr]::Zero) { continue }
         try {
             $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
             $preview = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $previewCondition)
@@ -56,7 +87,19 @@ try {
         }
     } while (-not $preview -and (Get-Date) -lt $deadline)
 
-    if (-not $preview) { throw 'The installed application did not paint the signed-out setup controls in its visible Lynn window.' }
+    if (-not $preview) {
+        Write-Host 'Windows owned by the installed application:'
+        [LynnInstallWindow]::Describe($instance.Id) | Write-Host
+        if ($window -ne [IntPtr]::Zero) {
+            try {
+                $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+                Write-Host 'Accessible elements in the setup window:'
+                $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition) |
+                    Select-Object -First 40 | ForEach-Object { Write-Host "$($_.Current.ControlType.ProgrammaticName) $($_.Current.Name)" }
+            } catch { Write-Host "Could not inspect the setup accessibility tree: $($_.Exception.Message)" }
+        }
+        throw 'The installed application did not paint the signed-out setup controls in its visible Lynn window.'
+    }
     if ($preview.Current.ControlType -ne [System.Windows.Automation.ControlType]::Button) {
         throw 'The signed-out Preview control is not an accessible button.'
     }
@@ -66,13 +109,13 @@ try {
     $companionVisible = $false
     do {
         Start-Sleep -Milliseconds 250
-        $companion = [LynnInstallWindow]::FindWindow($null, 'Lynn companion')
-        if ($companion -eq [IntPtr]::Zero -or -not [LynnInstallWindow]::IsWindowVisible($companion)) { continue }
-        [uint32] $companionProcess = 0
-        [void] [LynnInstallWindow]::GetWindowThreadProcessId($companion, [ref] $companionProcess)
-        $companionVisible = $companionProcess -eq $instance.Id
+        $companion = [LynnInstallWindow]::FindVisible($instance.Id, 'Lynn companion')
+        $companionVisible = $companion -ne [IntPtr]::Zero
     } while (-not $companionVisible -and (Get-Date) -lt $deadline)
-    if (-not $companionVisible) { throw 'The installed application did not open the signed-out companion preview.' }
+    if (-not $companionVisible) {
+        [LynnInstallWindow]::Describe($instance.Id) | Write-Host
+        throw 'The installed application did not open the signed-out companion preview.'
+    }
     Write-Host 'Native Windows signed-out companion preview opened.'
 } finally {
     if (-not $instance.HasExited) {
