@@ -10,6 +10,11 @@ try {
     const callbacks = new Map();
     const listeners = new Map();
     let callback = 0;
+    function assertMultipartTransport(headers) {
+      if (headers['content-type'] || !headers['x-lynn-report-content-type']?.startsWith('multipart/form-data;')) {
+        throw Error('Use a separate header for multipart data over binary Tauri IPC.');
+      }
+    }
     globalThis.reportFixture = { attempts: 0, payload: null };
     globalThis.isTauri = true;
     globalThis.__TAURI_INTERNALS__ = {
@@ -25,7 +30,8 @@ try {
         if (command === 'report_submit') {
           const fixture = globalThis.reportFixture;
           fixture.attempts++;
-          const form = await new Response(args, {headers: options.headers}).formData();
+          assertMultipartTransport(options.headers);
+          const form = await new Response(args, { headers: { 'content-type': options.headers['x-lynn-report-content-type'] } }).formData();
           fixture.payload = { report: JSON.parse(form.get('report')), files: form.getAll('attachments').map(file => file.name) };
           callbacks.get(listeners.get('report-progress'))?.({payload:100});
           if (fixture.attempts === 1) throw Error('Lynn Grow is unavailable. Retry shortly.');

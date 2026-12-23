@@ -1265,10 +1265,12 @@ mod tests {
         };
         let inspected = execute(WindowOperation::Inspect);
         assert!(inspected.contains("Report title"), "{inspected}");
-        assert!(
-            inspected.contains("Scrollable list") || inspected.contains("List scrollbar"),
-            "{inspected}"
-        );
+        let scroll_control = if cfg!(windows) {
+            "Scrollable list"
+        } else {
+            "List scrollbar"
+        };
+        assert!(inspected.contains(scroll_control), "{inspected}");
         execute(WindowOperation::Type {
             control: "Report title".into(),
             text: "Lynn fixture text".into(),
@@ -1299,7 +1301,7 @@ mod tests {
             "enter"
         );
         execute(WindowOperation::Scroll {
-            control: "List scrollbar".into(),
+            control: scroll_control.into(),
             direction: "down".into(),
             amount: 5,
         });

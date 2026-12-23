@@ -37,17 +37,25 @@ $title.Add_KeyDown({
 })
 $form.Controls.Add($title)
 
-$scroll = [System.Windows.Forms.VScrollBar]::new()
-$scroll.AccessibleName = 'List scrollbar'
+$scroll = [System.Windows.Forms.ListBox]::new()
+$scroll.AccessibleName = 'Scrollable list'
 $scroll.Location = [System.Drawing.Point]::new(15, 85)
-$scroll.Height = 105
-$scroll.Minimum = 0
-$scroll.Maximum = 100
-$scroll.LargeChange = 10
-$scroll.Add_ValueChanged({
-    [System.IO.File]::WriteAllText([System.IO.Path]::ChangeExtension($Effect, 'scroll'), [string]$scroll.Value)
-})
+$scroll.Size = [System.Drawing.Size]::new(260, 105)
+for ($index = 1; $index -le 30; $index++) {
+    [void]$scroll.Items.Add("Item $index")
+}
 $form.Controls.Add($scroll)
+
+# Observe the actual viewport position independently of input delivery.
+$observer = [System.Windows.Forms.Timer]::new()
+$observer.Interval = 50
+$observer.Add_Tick({
+    if ($scroll.TopIndex -gt 0) {
+        [System.IO.File]::WriteAllText([System.IO.Path]::ChangeExtension($Effect, 'scroll'), [string]$scroll.TopIndex)
+        $observer.Stop()
+    }
+})
+$observer.Start()
 
 $sibling = [System.Windows.Forms.Form]::new()
 $sibling.Text = 'Lynn sibling fixture'

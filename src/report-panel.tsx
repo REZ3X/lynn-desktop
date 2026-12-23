@@ -141,7 +141,7 @@ export function ReportPanel() {
       for (const file of current.files) form.append('attachments', file, file.name);
       const request = new Request('https://growing-lynn.rejaka.id/v1/reports', { method: 'POST', body: form });
       const bytes = await request.arrayBuffer();
-      const result = await invoke<Receipt>('report_submit', bytes, { headers: { 'content-type': request.headers.get('content-type')! } });
+      const result = await invoke<Receipt>('report_submit', bytes, { headers: { 'x-lynn-report-content-type': request.headers.get('content-type')! } });
       setReceipt(result);
       await persist(null);
     } catch (error) {

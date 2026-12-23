@@ -113,9 +113,10 @@ pub async fn report_submit(
     request: tauri::ipc::Request<'_>,
 ) -> Result<Receipt, String> {
     check_window(&window)?;
+    // Tauri reserves Content-Type for its binary IPC transport.
     let content_type = request
         .headers()
-        .get("content-type")
+        .get("x-lynn-report-content-type")
         .and_then(|header| header.to_str().ok())
         .filter(|value| value.starts_with("multipart/form-data;") && value.len() <= 180)
         .ok_or("Invalid report upload.")?
