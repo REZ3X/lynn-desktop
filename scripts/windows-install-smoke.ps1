@@ -20,6 +20,27 @@ public static class LynnInstallWindow {
     private static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll")]
     private static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Point { public int X; public int Y; }
+    [DllImport("user32.dll")]
+    private static extern IntPtr WindowFromPoint(Point point);
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetAncestor(IntPtr window, uint flags);
+    [DllImport("user32.dll")]
+    private static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")]
+    public static extern bool SetForegroundWindow(IntPtr window);
+    [DllImport("user32.dll")]
+    private static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extraInfo);
+
+    public static bool Click(IntPtr window, int x, int y) {
+        var point = new Point { X = x, Y = y };
+        // Refuse to send input to anything covering the installed application's window.
+        if (GetAncestor(WindowFromPoint(point), 2) != window || !SetCursorPos(x, y)) return false;
+        mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero);
+        mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero);
+        return true;
+    }
 
     private static string Title(IntPtr window) {
         var title = new StringBuilder(512);
@@ -104,7 +125,23 @@ try {
         throw 'The signed-out Preview control is not an accessible button.'
     }
     Write-Host "Native Windows install and setup controls verified: $($preview.Current.Name)"
-    $preview.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    # Exercise a single actual click once the WebView2 button is enabled and hit-testable.
+    [void] [LynnInstallWindow]::SetForegroundWindow($window)
+    $preview.SetFocus()
+    $scrollPattern = $null
+    if ($preview.Current.IsOffscreen -and $preview.TryGetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern, [ref] $scrollPattern)) {
+        $scrollPattern.ScrollIntoView()
+    }
+    $deadline = (Get-Date).AddSeconds(15)
+    $clickable = $false
+    do {
+        Start-Sleep -Milliseconds 200
+        $point = [System.Windows.Point]::new()
+        $clickable = $preview.Current.IsEnabled -and -not $preview.Current.IsOffscreen -and $preview.TryGetClickablePoint([ref] $point)
+    } while (-not $clickable -and (Get-Date) -lt $deadline)
+    if (-not $clickable -or -not [LynnInstallWindow]::Click($window, [int]$point.X, [int]$point.Y)) {
+        throw 'The signed-out Preview button is not enabled and clickable in the visible setup window.'
+    }
     $deadline = (Get-Date).AddSeconds(30)
     $companionVisible = $false
     do {
