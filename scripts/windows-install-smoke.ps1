@@ -136,7 +136,7 @@ try {
     $clickable = $false
     do {
         Start-Sleep -Milliseconds 200
-        $point = [System.Windows.Point]::new()
+        $point = [System.Windows.Point]::new(0.0, 0.0)
         $clickable = $preview.Current.IsEnabled -and -not $preview.Current.IsOffscreen -and $preview.TryGetClickablePoint([ref] $point)
     } while (-not $clickable -and (Get-Date) -lt $deadline)
     if (-not $clickable -or -not [LynnInstallWindow]::Click($window, [int]$point.X, [int]$point.Y)) {
