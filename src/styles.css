@@ -369,3 +369,12 @@ button:focus-visible { outline: 2px solid #6b3f77; outline-offset: 4px; }
 .report-status { color: #9a3255; font-size: .85rem; }
 .report-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .55rem; }
 .report-success h2 { font-size: 1.25rem; font-weight: 600; }
+
+.agent-chibis { display: grid; gap: .4rem; }
+.agent-chibis h3 { font-size: .82rem; font-weight: 700; color: #50345b; }
+.agent-chibis ul { display: grid; gap: .4rem; }
+.agent-chibis li { display: grid; gap: .25rem; border-left: 2px solid #cbaed1; padding: .2rem .55rem; min-width: 0; }
+.agent-chibi-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: .45rem; font-size: .78rem; }
+.agent-chibi-heading span, .agent-chibis small { color: #735e79; font-size: .74rem; }
+.agent-chibis p { font-size: .8rem; overflow-wrap: anywhere; }
+.agent-chibis small { white-space: pre-wrap; overflow-wrap: anywhere; }

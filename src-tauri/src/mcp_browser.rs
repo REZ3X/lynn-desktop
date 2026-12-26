@@ -1241,7 +1241,10 @@ mod tests {
     fn real_agent_loop_uses_browser_observations_and_approved_native_actions() {
         use crate::agent_controller::Controller;
         use crate::agent_runtime::{self, Call, Effect, ModelStep, Registry, Run, Status, Tool};
+        use crate::chibi;
         use crate::native_app_driver::NativeAppDriver;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::Instant;
         let profile = tempfile::tempdir().unwrap();
         let mut session = real_session(profile.path());
         install_controlled_pages(&mut session);
@@ -1259,6 +1262,8 @@ mod tests {
             Tool::FindWindows,
             Tool::InspectWindow,
             Tool::ClickWindow,
+            Tool::ChibiStart,
+            Tool::ChibiWait,
         ]);
         let controller = Controller::default();
         let mut run = Run::new(
@@ -1268,33 +1273,94 @@ mod tests {
         let task = run.id.clone();
         let _lease = controller.begin("integration-fixture", &run).unwrap();
         let allowed = || controller.allowed(&task);
+        let children = controller.children("integration-fixture", &task).unwrap();
+        let overlap = Arc::new(AtomicUsize::new(0));
+        let worker: chibi::Worker = Arc::new(move |assignment, allowed, save| {
+            overlap.fetch_add(1, Ordering::SeqCst);
+            let started = Instant::now();
+            while overlap.load(Ordering::SeqCst) < 2
+                && allowed()
+                && started.elapsed() < Duration::from_secs(5)
+            {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert_eq!(
+                overlap.load(Ordering::SeqCst),
+                2,
+                "children did not overlap"
+            );
+            chibi::execute(&assignment, allowed, save, |_, previous, _| {
+                let (name, args) = if assignment.application.is_empty() {
+                    let video = &assignment.evidence[0]["data"][0];
+                    assert_eq!(video["title"], "Lynn Pilot Clip");
+                    (
+                        "finish",
+                        json!({"summary": format!("Evidence 1 identifies the tutorial {}", video["id"].as_str().unwrap()), "status":"completed"}),
+                    )
+                } else if let Some(previous) = previous {
+                    assert_eq!(
+                        previous.result.effect,
+                        Effect::Verified,
+                        "{}",
+                        previous.result.summary
+                    );
+                    (
+                        "finish",
+                        json!({"summary":previous.result.summary,"status":"completed"}),
+                    )
+                } else {
+                    ("locate_app", json!({"app":"Lynn test fixture"}))
+                };
+                Ok(ModelStep::Call(Call {
+                    id: name.into(),
+                    name: name.into(),
+                    arguments: args,
+                    wire: Value::Null,
+                }))
+            })
+        });
+        let mut child_ids = Vec::new();
         let mut model_calls = 0;
         let mut approvals = Vec::new();
-        agent_runtime::execute(&mut run,&registry,allowed,|_,previous|{
+        agent_runtime::execute_with_chibis(&mut run,&registry,allowed,|state,previous|{
             model_calls+=1;
             let (name,arguments)=match model_calls {
                 1=>("plan",json!({"reason":"Two outcomes","steps":[{"description":"Verify playback","expected_result":"Playback advances","after":[]},{"description":"Activate Apply","expected_result":"Control activated","after":["Verify playback"]}]})),
                 2=>("search_youtube",json!({"query":"Lynn Pilot Clip"})),
-                3=>{let previous=previous.unwrap();assert_eq!(previous.result.effect,Effect::Verified);
-                    ("play_youtube",json!({"video_id":previous.result.data[0]["id"]}))},
-                4=>{let previous=previous.unwrap();assert_eq!(previous.result.effect,Effect::Verified,"{}",previous.result.summary);("complete_step",json!({"step":1,"evidence":2}))},
-                5=>("find_windows",json!({"query":"Lynn test fixture"})),
-                6=>{let previous=previous.unwrap();assert_eq!(previous.result.effect,Effect::Verified);
+                3=>{assert_eq!(previous.unwrap().result.effect,Effect::Verified);
+                    ("chibi_start",json!({"key":"tutorial","objective":"Identify the tutorial from the approved results","evidence":[1],"application":""}))},
+                4=>{child_ids.push(previous.unwrap().result.data[0]["id"].as_str().unwrap().to_owned());
+                    ("chibi_start",json!({"key":"app","objective":"Locate the fixture application","evidence":[],"application":"Lynn test fixture"}))},
+                5=>{child_ids.push(previous.unwrap().result.data[0]["id"].as_str().unwrap().to_owned());
+                    ("chibi_wait",json!({"children":child_ids}))},
+                6=>{let previous=previous.unwrap();assert_eq!(previous.result.effect,Effect::Unverified);
+                    let reports=previous.result.data.as_array().unwrap();
+                    assert!(reports.iter().all(|report| report["status"]=="succeeded"),"{reports:?}");
+                    let video=state.records[0].observation.as_ref().unwrap().data[0]["id"].as_str().unwrap();
+                    assert!(reports[0]["result"].as_str().unwrap().contains(video));
+                    assert!(reports[1]["result"].as_str().unwrap().contains("installed launcher"));
+                    ("play_youtube",json!({"video_id":video}))},
+                7=>{let previous=previous.unwrap();assert_eq!(previous.result.effect,Effect::Verified,"{}",previous.result.summary);
+                    ("complete_step",json!({"step":1,"evidence":previous.record_id}))},
+                8=>("find_windows",json!({"query":"Lynn test fixture"})),
+                9=>{let previous=previous.unwrap();assert_eq!(previous.result.effect,Effect::Verified);
                     ("inspect_window",json!({"window":previous.result.data[0]}))},
-                7=>{assert!(previous.unwrap().result.summary.contains("Apply"));
+                10=>{assert!(previous.unwrap().result.summary.contains("Apply"));
                     ("click_window",json!({"window":"Lynn test fixture","control":"Apply"}))},
-                8=>{let previous=previous.unwrap();assert!(matches!(previous.result.effect,Effect::Verified|Effect::Unverified));
-                    // Independent observation from the controlled application verifies the click even if accessibility delivery is uncertain.
+                11=>{let previous=previous.unwrap();assert!(matches!(previous.result.effect,Effect::Verified|Effect::Unverified));
                     let path=PathBuf::from(std::env::var_os("LYNN_TEST_NATIVE_EFFECT").unwrap());
                     assert_eq!(std::fs::read_to_string(path).unwrap(),"applied");
-                    let effect=previous.result.effect;
-                    if effect==Effect::Verified {("complete_step",json!({"step":2,"evidence":5}))}
+                    if previous.result.effect==Effect::Verified {("complete_step",json!({"step":2,"evidence":previous.record_id}))}
                     else {("finish",json!({"summary":"Playback verified and click delivered; accessibility effect was uncertain.","status":"partial"}))}
                 }
                 _=>("finish",json!({"summary":"Playback and native click verified.","status":"completed"})),
             };
             Ok(ModelStep::Call(Call{id:model_calls.to_string(),name:name.into(),arguments,wire:Value::Null}))
-        },|action,run,save|crate::agent_tools::perform_with(&controller,&native,&browser,profile.path(),action,run,&allowed,save),|state|{
+        },|action,run,save| match action {
+            agent_runtime::Action::ChibiStart {..} | agent_runtime::Action::ChibiWait {..} =>
+                children.dispatch(&controller,action,run,&worker,&allowed,save),
+            _ => crate::agent_tools::perform_with(&controller,&native,&browser,profile.path(),action,run,&allowed,save)
+        },|state|{
             controller.publish(state)?;
             if let Some(approval)=&state.approval {
                 if !approvals.contains(&approval.id) {
@@ -1303,16 +1369,17 @@ mod tests {
                 }
             }
             Ok(())
-        }).unwrap();
-        assert_eq!(approvals.len(), 5);
-        assert_eq!(run.records.len(), 5);
+        },|state|children.snapshot(state)).unwrap();
+        children.drain();
+        assert_eq!(approvals.len(), 6);
+        assert_eq!(run.records.len(), 8);
         assert!(
             matches!(run.status, Status::Succeeded | Status::Partial),
             "{}",
             run.report()
         );
         assert_eq!(
-            run.records[1].observation.as_ref().unwrap().effect,
+            run.records[4].observation.as_ref().unwrap().effect,
             Effect::Verified
         );
         browser.disconnect();

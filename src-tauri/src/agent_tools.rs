@@ -46,6 +46,13 @@ pub fn registry(window: &WebviewWindow, visual: bool) -> Registry {
     if visual {
         tools.push(Tool::ObserveSharedView);
     }
+    tools.extend([
+        Tool::ChibiStart,
+        Tool::ChibiStatus,
+        Tool::ChibiWait,
+        Tool::ChibiFollowUp,
+        Tool::ChibiCancel,
+    ]);
     Registry::new(tools)
 }
 
@@ -478,7 +485,13 @@ pub(crate) fn perform_with(
                 data: result.data,
             })
         }
-        Action::ObserveSharedView
+        Action::ChibiStart { .. }
+        | Action::ChibiStatus { .. }
+        | Action::ChibiWait { .. }
+        | Action::ChibiFollowUp { .. }
+        | Action::ChibiCancel { .. }
+        | Action::LocateApp { .. }
+        | Action::ObserveSharedView
         | Action::Plan { .. }
         | Action::CompleteStep { .. }
         | Action::Finish { .. } => Err("Invalid connector action.".into()),
@@ -554,6 +567,13 @@ impl Application {
                 .map(|_| ())
                 .map_err(|_| "The desktop entry could not launch.".into()),
         }
+    }
+}
+
+pub(crate) fn locate_application(app: &str) -> Observation {
+    match find_application(app) {
+        Ok(_) => Observation::verified(format!("Found an installed launcher for {app}.")),
+        Err(error) => Observation::failed(error),
     }
 }
 

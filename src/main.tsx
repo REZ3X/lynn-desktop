@@ -10,7 +10,7 @@ import { type Attachment, attachmentLabels, attachmentPrompt, fileTypes, readAtt
 import { useWindowSharing, WindowSharingPanel } from './window-sharing.tsx';
 import { UpdatePanel } from './update-panel.tsx';
 import { ReportPanel } from './report-panel.tsx';
-import { AgentTaskCard, taskActive, taskResumable, type AgentRun } from './agent-task.tsx';
+import { AgentTaskCard, mergeChibiUpdate, mergeTaskProgress, taskActive, taskResumable, type AgentRun, type ChibiUpdate } from './agent-task.tsx';
 import type { Gesture, Placement } from './movement.ts';
 import avatarUrl from './assets/lynn.vrm?url';
 import './styles.css';
@@ -245,15 +245,29 @@ function Controls({ surface }: { surface: 'setup' | 'chat' | 'preview' }) {
   useEffect(() => {
     if (!native || !isChat || !connection?.connected) { setAgentRun(null); return; }
     let active = true;
-    const load = () => void invoke<AgentRun | null>('agent_status').then(run => {
-      if (active) setAgentRun(run);
-    }).catch(console.error);
-    const progress = listen<AgentRun>('agent-progress', event => { if (active) setAgentRun(event.payload); });
-    const changed = listen('provider-changed', () => { setAgentRun(null); load(); });
-    void progress.then(load).catch(console.error);
+    let progressRevision = 0;
+    const load = () => {
+      const requestedAt = progressRevision;
+      void invoke<AgentRun | null>('agent_status').then(run => {
+        if (!active || requestedAt !== progressRevision) return;
+        setAgentRun(current => mergeTaskProgress(current, run));
+        if (taskActive(run)) setTaskMode(true);
+      }).catch(console.error);
+    };
+    const progress = listen<AgentRun>('agent-progress', event => {
+      if (!active) return;
+      progressRevision += 1;
+      setAgentRun(current => mergeTaskProgress(current, event.payload));
+    });
+    const chibis = listen<ChibiUpdate>('agent-chibis', event => {
+      if (active) setAgentRun(current => mergeChibiUpdate(current, event.payload));
+    });
+    const changed = listen('provider-changed', () => { progressRevision += 1; setAgentRun(null); load(); });
+    void Promise.all([progress, chibis]).then(load).catch(console.error);
     return () => {
       active = false;
       void progress.then(stop => stop()).catch(console.error);
+      void chibis.then(stop => stop()).catch(console.error);
       void changed.then(stop => stop()).catch(console.error);
     };
   }, [isChat, connection?.connected, connection?.provider, connection?.account]);

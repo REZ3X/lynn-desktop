@@ -13,7 +13,35 @@ export type AgentRun = {
   message: string;
   approval: { id: string; label: string; repeat_scope?: string } | null;
   grants?: string[];
+  chibis?: Chibi[];
+  chibi_revision?: number;
 };
+
+type Chibi = {
+  id: string;
+  objective: string;
+  status: AgentRun['status'];
+  progress: string;
+  result: string;
+  last_follow_up?: string | null;
+};
+
+export type ChibiUpdate = {
+  task: string;
+  chibis: Chibi[];
+  chibi_revision: number;
+};
+
+export function mergeChibiUpdate(run: AgentRun | null, update: ChibiUpdate) {
+  if (run?.id !== update.task || (run.chibi_revision ?? 0) >= update.chibi_revision) return run;
+  return { ...run, chibis: update.chibis, chibi_revision: update.chibi_revision };
+}
+
+export function mergeTaskProgress(current: AgentRun | null, incoming: AgentRun | null) {
+  if (!current || !incoming || current.id !== incoming.id
+      || (current.chibi_revision ?? 0) <= (incoming.chibi_revision ?? 0)) return incoming;
+  return { ...incoming, chibis: current.chibis, chibi_revision: current.chibi_revision };
+}
 
 export function taskActive(run: AgentRun | null) {
   return run?.status === 'running' || run?.status === 'waiting_for_approval';
@@ -55,6 +83,20 @@ export function AgentTaskCard({ run, onResume, onError, onReview }: {
         <span title={step.expected_result}>{step.description}</span>
       </li>)}
     </ol>}
+    {!!run.chibis?.length && <section className="agent-chibis" aria-label="Chibi Lynn assignments">
+      <h3>Chibi Lynn</h3>
+      <ul>{run.chibis.map((child, index) => <li key={child.id}>
+        <div className="agent-chibi-heading">
+          <strong>Chibi {index + 1}</strong>
+          <span role="status">{child.status === 'waiting_for_input' ? 'Needs guidance' : labels[child.status]}</span>
+          {active && child.status === 'running' && <button type="button" className="quiet-button"
+            aria-label={`Stop Chibi ${index + 1}`}
+            onClick={() => command('agent_stop_chibi', { task: run.id, child: child.id })}>Stop</button>}
+        </div>
+        <p>{child.last_follow_up || child.objective}</p>
+        {!!(child.result || child.progress) && <small>{child.result || child.progress}</small>}
+      </li>)}</ul>
+    </section>}
     {run.approval && active && <div className="agent-approval">
       <p>{run.approval.label}</p>
       <div>

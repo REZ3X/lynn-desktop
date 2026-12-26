@@ -95,7 +95,7 @@ Add results here as implementation proceeds. Preserve reproducible test commands
 | --- | --- | --- | --- | --- | --- |
 | v0.2.0 | `7159153` | 71 Rust tests on Linux, 18 frontend tests, UI task fixture, provider adapter fixtures, distribution CI | Separate live validation | Linux X11 cross-connector fixture and signed upgrade. Both Windows installer smoke tests passed. | [Published](https://github.com/REZ3X/lynn-desktop/releases/tag/v0.2.0) |
 | v0.2.1 | Release candidate | Linux locked suite, real Cua and Playwright fixtures, scoped-grant and report tests, Windows cross-check | Separate live validation | Linux X11 real task and report fixture | Release verification in progress |
-| v0.2.2 | Pending | Pending | Pending | Pending | Planned |
+| v0.2.2 | Development candidate | Locked Linux Rust suite and Playwright task and report fixtures | Scripted providers in fixtures | Linux X11 delegated Playwright and Cua Driver workflow | Implementation verified locally |
 | v0.2.3 | Pending | Pending | Pending | Pending | Planned |
 
 The Linux integration uses the real pinned Playwright MCP server, controlled YouTube pages with advancing playback, the bundled Cua Driver, and a Qt fixture in an X11 desktop. The scripted model chooses the video from the search observation, then discovers, inspects, and activates the approved window control. The fixture independently checks the application effect. See `scripts/linux-task-smoke.sh` and the release workflow for reproduction.
@@ -122,3 +122,11 @@ The Linux integration uses the real pinned Playwright MCP server, controlled You
 
 - The dedicated GitHub App published text and returned the same issue on retry. GitHub rejected image and video uploads even after the Contents write permission was granted. In-app reporting is text-only for v0.2.1, with media supported through the GitHub form. [Upstream limitation](https://github.com/cli/cli/issues/14309).
 - The text-only JSON reporter passed the frontend fixture. The [dedicated App text integration fixture](https://github.com/REZ3X/lynn-report-fixture/issues/6) returned HTTP 201 and the same issue on HTTP 200 retry using the GitHub Issues REST API.
+
+
+### v0.2.2 implementation evidence
+
+- December 26, 2026 — The locked Rust suite on Ubuntu 22.04.5 covered simultaneous child assignments, shared budget reservations, duplicate delegation, follow-up identity, scope isolation, account ownership, cancellation, and replanning after failure. A local HTTP fixture confirmed that stopping a child closes its in-flight stream.
+- The Playwright task-card fixture exercised stopping one child, retaining the other, and restoring both assignments after reopening a task. It also checked that a late parent event cannot overwrite newer child progress. The reporting fixture still passed.
+- The Linux X11 workflow ran Playwright MCP 0.0.87 and Cua Driver 0.73.7 with a scripted provider. Two workers overlapped while one interpreted approved tutorial results and the other checked a real fixture launcher. The parent independently verified video playback, inspected and activated the approved native control, and checked the resulting application effect. Run `scripts/linux-task-smoke.sh` under Xvfb and D-Bus to reproduce it.
+- Validation used controlled provider responses and a fixture application. Live provider runs, manual Windows installation, and signed upgrade verification belong to the release checks.

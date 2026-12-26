@@ -5,6 +5,15 @@ set -euo pipefail
 export QT_ACCESSIBILITY=1 QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1 NO_AT_BRIDGE=0 QT_QPA_PLATFORM=xcb
 fixture_dir=$(mktemp -d)
 export LYNN_TEST_NATIVE_EFFECT="$fixture_dir/applied"
+export XDG_DATA_HOME="$fixture_dir/xdg-data"
+mkdir -p "$XDG_DATA_HOME/applications"
+cat >"$XDG_DATA_HOME/applications/lynn-test-fixture.desktop" <<DESKTOP
+[Desktop Entry]
+Type=Application
+Name=Lynn test fixture
+Exec=/usr/bin/python3 "$PWD/scripts/native-window-smoke.py" "$LYNN_TEST_NATIVE_EFFECT"
+DESKTOP
+
 fixture=
 openbox >"$fixture_dir/window-manager.log" 2>&1 &
 manager=$!

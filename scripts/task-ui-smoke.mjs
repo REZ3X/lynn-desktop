@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.LYNN_PLAYWRIGHT_TEST_MODULE || 'playwright');
 
-const browser = await chromium.launch();
+const browser = await chromium.launch({ executablePath: process.env.LYNN_TEST_CHROMIUM || undefined });
 try {
   const page = await browser.newPage({ viewport: { width: 328, height: 360 }, deviceScaleFactor: Number(process.env.LYNN_TASK_SCREENSHOT_SCALE || 1) });
   await page.addInitScript(() => {
@@ -13,7 +13,11 @@ try {
     const turns = [];
     const calls = [];
     let callback = 0;
-    let run = null;
+    let run = JSON.parse(sessionStorage.getItem('fixture-task') || 'null');
+    const publish = () => {
+      sessionStorage.setItem('fixture-task', JSON.stringify(run));
+      notify('agent-progress', run);
+    };
     let finish;
     const notify = (event, payload) => listeners.get(event)?.forEach(id => callbacks.get(id)?.({ payload }));
     globalThis.taskFixture = { calls };
@@ -31,14 +35,29 @@ try {
         if (command === 'agent_status') return run;
         if (command === 'window_sharing_status') return { title: null, notice: null, kind: null };
         if (command === 'agent_start') {
-          run = { id: 'fixture-task', turn: 1, objective: args.objective || run.objective,
+          const previous = run;
+          const turn = args.resumeId ? previous.turn : (previous?.turn ?? 0) + 1;
+          run = { id: `fixture-task-${turn}`, turn, objective: args.objective || previous.objective,
             status: 'waiting_for_approval', model_calls: 2, tool_calls: 2, message: '',
             plan: [{ id: 1, description: 'Find a tutorial', evidence: 1 }, { id: 2, description: 'Open and verify the application', evidence: null }],
             records: [{ id: 1, label: 'Search YouTube', dispatched: true, observation: { effect: 'verified', summary: 'Found a beginner tutorial.' } }],
-            approval: { id: 'fixture-approval', label: 'Open Blender (installed application)' } };
-          notify('agent-progress', run);
+            approval: { id: 'fixture-approval', label: 'Open Blender (installed application)' },
+            chibi_revision: args.resumeId ? previous.chibi_revision + 1 : 1, chibis: [
+              { id: 'tutorial', objective: 'Research the tutorial', status: 'running', progress: 'Reading results', result: '' },
+              { id: 'app', objective: 'Locate Blender', status: 'running', progress: 'Checking launchers', result: '' },
+            ] };
+          publish();
           await new Promise(resolve => { finish = resolve; });
           return turns;
+        }
+        if (command === 'agent_stop_chibi') {
+          if (args.task !== run.id || args.child !== 'tutorial') throw Error('Child mismatch');
+          const older = run;
+          run = { ...run, chibi_revision: 2, chibis: run.chibis.map(child =>
+            child.id === args.child ? { ...child, status: 'cancelled', result: 'Assignment stopped.' } : child) };
+          sessionStorage.setItem('fixture-task', JSON.stringify(run));
+          notify('agent-chibis', { ...run, task: run.id });
+          notify('agent-progress', older);
         }
         if (command === 'agent_decide') {
           if (args.task !== run.id || args.approval !== run.approval.id) throw Error('Approval mismatch');
@@ -46,13 +65,13 @@ try {
             message: args.accept ? 'Blender is open.' : 'Application launch was denied.',
             plan: run.plan.map(step => args.accept ? { ...step, evidence: 1 } : step) };
           turns.splice(0, turns.length, { id: 1, prompt: run.objective, reply: run.message });
-          notify('agent-progress', run);
-          finish();
+          publish();
+          finish?.();
         }
         if (command === 'agent_stop') {
           run = { ...run, approval: null, status: args.pause ? 'paused' : 'cancelled', message: 'Task paused.' };
-          notify('agent-progress', run);
-          finish();
+          publish();
+          finish?.();
         }
         return null;
       }
@@ -65,6 +84,14 @@ try {
   await page.getByRole('region', { name: 'Lynn task' }).getByText('Waiting for approval').waitFor();
   await page.getByRole('button', { name: 'Approve', exact: true }).scrollIntoViewIfNeeded();
   if (process.env.LYNN_TASK_SCREENSHOT) await page.screenshot({ path: process.env.LYNN_TASK_SCREENSHOT, omitBackground: true });
+  const children = page.getByRole('region', { name: 'Chibi Lynn assignments' });
+  await children.getByText('Research the tutorial').waitFor();
+  await children.getByRole('button', { name: 'Stop Chibi 1' }).click();
+  await children.getByText('Assignment stopped.', { exact: true }).waitFor();
+  await children.getByRole('button', { name: 'Stop Chibi 2' }).waitFor();
+  await page.reload();
+  await children.getByText('Assignment stopped.', { exact: true }).waitFor();
+  await children.getByRole('button', { name: 'Stop Chibi 2' }).waitFor();
   await page.getByRole('button', { name: 'Approve', exact: true }).click();
   await page.getByRole('region', { name: 'Lynn task' }).getByText('Completed', { exact: true }).waitFor();
   assert.equal(await page.getByRole('region', { name: 'Lynn task' }).getByText('Blender is open.').count(), 1);
@@ -76,10 +103,10 @@ try {
   await page.getByRole('button', { name: 'Stop', exact: true }).click();
   await page.getByRole('region', { name: 'Lynn task' }).getByText('Stopped', { exact: true }).waitFor();
   const commands = await page.evaluate(() => globalThis.taskFixture.calls.map(([command]) => command));
-  assert.equal(commands.filter(command => command === 'agent_start').length, 3);
+  assert.equal(commands.filter(command => command === 'agent_start').length, 2);
   assert.ok(commands.includes('agent_decide'));
   assert.equal(commands.filter(command => command === 'agent_stop').length, 2);
-  console.log('Task UI: plan, approval, result, pause, resume and stop verified.');
+  console.log('Task UI: approvals, child cancellation, reopened task tree, results, pause, resume and stop verified.');
 } finally {
   await browser.close();
 }

@@ -178,7 +178,7 @@ pub fn agent_context(input: &[Value]) -> Result<Vec<Value>, String> {
 
 pub fn agent_step(
     key: &str,
-    instructions: &str,
+    child: bool,
     messages: &mut Vec<Value>,
     registry: &AgentRegistry,
     state: &crate::agent_runtime::Run,
@@ -201,13 +201,38 @@ pub fn agent_step(
     if let Some(image) = visual {
         request_messages.extend(contents(&[image])?);
     }
+    let instructions = if child {
+        crate::chibi::INSTRUCTIONS
+    } else {
+        crate::connection::AGENT_INSTRUCTIONS
+    };
     let body = json!({"systemInstruction":{"parts":[{"text":instructions}]},"contents":request_messages,
         "generationConfig":{"maxOutputTokens":4096},"tools":[{"functionDeclarations":declarations}],
         "toolConfig":{"functionCallingConfig":{"mode":"AUTO"}}});
+    let response: Box<dyn BufRead> = if child {
+        let key = zeroize::Zeroizing::new(key.to_owned());
+        let (status, bytes) = crate::chibi::request(
+            move |client| {
+                client
+                    .post(format!("{API}/{MODEL}:streamGenerateContent?alt=sse"))
+                    .header("x-goog-api-key", key.as_str())
+                    .header("Accept", "text/event-stream")
+                    .json(&body)
+            },
+            allowed,
+        )?;
+        if !status.is_success() {
+            let body: Value = serde_json::from_slice(&bytes).unwrap_or_default();
+            return Err(api_error(status.as_u16(), &body["error"]).into());
+        }
+        Box::new(std::io::Cursor::new(bytes))
+    } else {
+        Box::new(BufReader::new(send_request(key, body, allowed)?))
+    };
     let mut text = String::new();
     let mut parts = Vec::new();
     let calls = parse_stream_with_parts(
-        BufReader::new(send_request(key, body, allowed)?),
+        response,
         allowed,
         |part| {
             if text.len().saturating_add(part.len()) > 64 * 1024 {

@@ -152,6 +152,10 @@ pub struct Run {
     pub approval: Option<Approval>,
     #[serde(default)]
     pub grants: Vec<String>,
+    #[serde(default)]
+    pub chibis: Vec<crate::chibi::Child>,
+    #[serde(default)]
+    pub chibi_revision: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -180,6 +184,8 @@ impl Run {
             message: String::new(),
             approval: None,
             grants: Vec::new(),
+            chibis: Vec::new(),
+            chibi_revision: 0,
         }
     }
 
@@ -201,7 +207,7 @@ impl Run {
             json!({"evidence_id":record.id,"tool":record.tool,"label":record.label,"dispatched":record.dispatched,"observation":observation})
         }).collect::<Vec<_>>();
         json!({"objective":self.objective,"plan":self.plan,"records":records,"model_calls":self.model_calls,
-            "tool_calls":self.tool_calls,"model_budget":self.model_budget,"tool_budget":self.tool_budget}).to_string()
+            "tool_calls":self.tool_calls,"model_budget":self.model_budget,"tool_budget":self.tool_budget,"chibis":self.chibis}).to_string()
     }
 
     pub fn report(&self) -> String {
@@ -254,6 +260,12 @@ pub enum Tool {
     BrowserScroll,
     BrowserFocus,
     ObserveSharedView,
+    ChibiStart,
+    ChibiStatus,
+    ChibiWait,
+    ChibiFollowUp,
+    ChibiCancel,
+    LocateApp,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -352,6 +364,28 @@ pub enum Action {
         tab_id: String,
     },
     ObserveSharedView,
+    ChibiStart {
+        key: String,
+        objective: String,
+        evidence: Vec<u32>,
+        application: String,
+    },
+    ChibiStatus {
+        child: String,
+    },
+    ChibiWait {
+        children: Vec<String>,
+    },
+    ChibiFollowUp {
+        child: String,
+        objective: String,
+    },
+    ChibiCancel {
+        child: String,
+    },
+    LocateApp {
+        app: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -423,6 +457,12 @@ impl Action {
             Self::BrowserScroll { direction, .. } => format!("Scroll browser {direction}"),
             Self::BrowserFocus { .. } => "Focus approved browser tab".into(),
             Self::ObserveSharedView => "Observe the selected shared screen source".into(),
+            Self::ChibiStart { objective, .. } => format!("Delegate: {objective}"),
+            Self::ChibiStatus { .. } => "Check Chibi progress".into(),
+            Self::ChibiWait { .. } => "Wait for Chibi results".into(),
+            Self::ChibiFollowUp { objective, .. } => format!("Follow up: {objective}"),
+            Self::ChibiCancel { .. } => "Stop Chibi".into(),
+            Self::LocateApp { app } => format!("Check whether {app} is installed"),
         }
     }
 }
@@ -455,6 +495,12 @@ impl Tool {
             Self::BrowserScroll => "browser_scroll",
             Self::BrowserFocus => "browser_focus",
             Self::ObserveSharedView => "observe_shared_view",
+            Self::ChibiStart => "chibi_start",
+            Self::ChibiStatus => "chibi_status",
+            Self::ChibiWait => "chibi_wait",
+            Self::ChibiFollowUp => "chibi_follow_up",
+            Self::ChibiCancel => "chibi_cancel",
+            Self::LocateApp => "locate_app",
         }
     }
 
@@ -512,6 +558,17 @@ impl Tool {
                 json!({"tab_id":string("Observed tab ID."),"direction":{"type":"string","enum":["up","down"]},"amount":{"type":"integer"}})),
             Self::BrowserFocus => ("Select the exact observed browser tab after approval.",
                 json!({"tab_id":string("Observed tab ID.")})),
+            Self::ChibiStart => ("Delegate one independent read-only assignment. Use the same key when retrying. Pass only relevant approved observation IDs, or one application name for an installation check.",
+                json!({"key":string("A stable short identifier for this assignment."),"objective":string("Focused assignment and expected finding, without unrelated private context."),"evidence":{"type":"array","items":{"type":"integer"}},"application":string("Exact installed application name, or empty to omit this capability.")})),
+            Self::ChibiStatus => ("Inspect one child and any available result. Use chibi_wait if you need a running child to finish.",
+                json!({"child":string("Child ID returned by chibi_start.")})),
+            Self::ChibiWait => ("Wait for all specified children to finish, then return their findings. Start independent children before waiting.",
+                json!({"children":{"type":"array","items":{"type":"string"}}})),
+            Self::ChibiFollowUp => ("Give a finished child one focused follow-up within its original scope.",
+                json!({"child":string("Child ID."),"objective":string("Focused follow-up assignment.")})),
+            Self::ChibiCancel => ("Stop one child without stopping the parent task.", json!({"child":string("Child ID.")})),
+            Self::LocateApp => ("Check whether the exact application assigned to this Chibi is installed. Does not open it.",
+                json!({"app":string("The assigned application name.")})),
             Self::ObserveSharedView => ("Request one fresh image of the currently user-selected shared screen source. Use only when accessibility and browser observations are insufficient. Requires explicit approval.",
                 json!({})),
         };
@@ -540,6 +597,14 @@ impl Registry {
         self.tools.iter().map(|tool| tool.definition()).collect()
     }
 
+    pub fn child(application: bool) -> Self {
+        let mut tools = vec![Tool::Finish];
+        if application {
+            tools.push(Tool::LocateApp);
+        }
+        Self { tools }
+    }
+
     fn resolve(&self, call: &Call) -> Result<Action, String> {
         if !self.tools.iter().any(|tool| tool.name() == call.name) {
             return Err("That tool is unavailable in this task.".into());
@@ -558,7 +623,34 @@ impl Registry {
         let valid_text = |value: &str, max: usize| {
             !value.trim().is_empty() && value.len() <= max && !value.chars().any(char::is_control)
         };
+        let app_name = |app: &str| {
+            valid_text(app, 80)
+                && app
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_'))
+        };
+        let child_id = |id: &str| uuid::Uuid::parse_str(id).is_ok();
         let valid = match &action {
+            Action::ChibiStart {
+                key,
+                objective,
+                evidence,
+                application,
+            } => {
+                valid_text(key, 64)
+                    && valid_text(objective, 750)
+                    && evidence.len() <= 2
+                    && evidence.iter().all(|id| *id > 0)
+                    && (application.is_empty() || app_name(application))
+            }
+            Action::ChibiStatus { child } | Action::ChibiCancel { child } => child_id(child),
+            Action::ChibiWait { children } => {
+                (1..=2).contains(&children.len()) && children.iter().all(|id| child_id(id))
+            }
+            Action::ChibiFollowUp { child, objective } => {
+                child_id(child) && valid_text(objective, 750)
+            }
+            Action::LocateApp { app } => app_name(app),
             Action::Plan { steps, reason } => {
                 !steps.is_empty()
                     && steps.len() <= 12
@@ -797,6 +889,17 @@ pub fn execute(
     run: &mut Run,
     registry: &Registry,
     allowed: impl Fn() -> bool,
+    model: impl FnMut(&Run, Option<Exchange>) -> Result<ModelStep, String>,
+    handler: impl FnMut(&Action, &mut Run, &mut dyn FnMut(&Run) -> Result<(), String>) -> Observation,
+    save: impl FnMut(&Run) -> Result<(), String>,
+) -> Result<(), String> {
+    execute_with_chibis(run, registry, allowed, model, handler, save, |_| (0, 0))
+}
+
+pub fn execute_with_chibis(
+    run: &mut Run,
+    registry: &Registry,
+    allowed: impl Fn() -> bool,
     mut model: impl FnMut(&Run, Option<Exchange>) -> Result<ModelStep, String>,
     mut handler: impl FnMut(
         &Action,
@@ -804,6 +907,7 @@ pub fn execute(
         &mut dyn FnMut(&Run) -> Result<(), String>,
     ) -> Observation,
     mut save: impl FnMut(&Run) -> Result<(), String>,
+    child_usage: impl Fn(&mut Run) -> (usize, usize),
 ) -> Result<(), String> {
     let start = Instant::now();
     let initial_approval_wait = run.approval_wait_ms;
@@ -834,8 +938,9 @@ pub fn execute(
             run.terminal(Status::Cancelled, "This task was stopped.");
             break;
         }
-        if run.model_calls >= run.model_budget
-            || run.tool_calls >= run.tool_budget
+        let (child_models, child_tools) = child_usage(run);
+        if run.model_calls.saturating_add(child_models) >= run.model_budget
+            || run.tool_calls.saturating_add(child_tools) >= run.tool_budget
             || start.elapsed().saturating_sub(Duration::from_millis(
                 run.approval_wait_ms.saturating_sub(initial_approval_wait),
             )) >= MAX_ACTIVE_TIME
@@ -996,7 +1101,7 @@ pub fn execute(
                     Observation::denied("The task was cancelled before dispatch.")
                 };
                 run.records.last_mut().expect("claimed record").observation = Some(result.clone());
-                if result.effect != Effect::Verified {
+                if result.effect != Effect::Verified && !call.name.starts_with("chibi_") {
                     if let Some(step) = run
                         .plan
                         .iter_mut()
@@ -1008,9 +1113,13 @@ pub fn execute(
                 result
             }
         };
+        let lifecycle_update = matches!(
+            call.name.as_str(),
+            "chibi_start" | "chibi_status" | "chibi_wait" | "chibi_follow_up" | "chibi_cancel"
+        ) && result.effect == Effect::Unverified;
         if result.effect == Effect::Denied {
             failures.insert(fingerprint, 2);
-        } else if result.effect != Effect::Verified {
+        } else if result.effect != Effect::Verified && !lifecycle_update {
             *failures.entry(fingerprint).or_default() += 1;
         }
         save(run)?;

@@ -153,7 +153,7 @@ flowchart TD
 
 - Model-visible controls create a child task, inspect its status, wait for completion, send bounded follow-up instructions, and cancel it. The runtime assigns unique child and parent run IDs and returns lifecycle events rather than forcing repeated model polling.
 - The parent supplies the objective, relevant context, allowed tools and targets, expected return value, and its share of the remaining budget. Child data stays inside that scope. Child grants are the intersection of parent grants and the child's capability restrictions.
-- Start with two concurrent child agents, one delegation level, and no child-initiated delegation. Allocate the shared run budget atomically to avoid runaway calls. Begin with read-only children, including read-only browser work only where the browser target can be accessed safely.
+- Start with two concurrent child agents, one delegation level, and no child-initiated delegation. Allocate the shared run budget atomically to avoid runaway calls. Begin with read-only children. They can analyze scoped, previously approved browser observations and check for one approved installed application. The parent performs live Playwright reads because the connector may switch to the selected tab.
 - Parent and children may reason in parallel. A desktop action always passes through the same execution coordinator and approval checks. The parent performs state-changing operations in the first Chibi release and can request new approvals on behalf of a child.
 - When a child finishes, notify the supervisor and release its resources. Keep completed children available for a focused follow-up within the active run. A parent can continue independent work while waiting. A failed child can be replaced or its remaining work can return to Lynn.
 - Cancellation, budget exhaustion, account changes, and connector revocation propagate to descendants. Late responses are ignored for execution. The supervisor records and independently verifies significant child claims before completion.
@@ -236,10 +236,10 @@ Versions are proposed release targets. Each milestone advances only after the ma
 
 **H4 — Sub-agent orchestration (v0.2.2)**
 
-- [ ] H4.1 Implement a local parent/child task registry, isolated context, scoped tools, shared budget reservation, and state notifications.
-- [ ] H4.2 Expose spawn, status/wait, follow-up, and cancel as typed local capabilities. Add completion delivery and prevent duplicate child creation on retry.
-- [ ] H4.3 Run independent children concurrently, serialize desktop interactions, combine evidence, and handle child failure or cancellation.
-- [ ] H4.4 Display Chibi Lynn tasks and stop controls. Verify context isolation, task ownership, privilege intersection, and the cross-tool delegated workflow. Complete the v0.2.2 gates.
+- [x] H4.1 Implement a local parent/child task registry, isolated context, scoped tools, shared budget reservation, and state notifications.
+- [x] H4.2 Expose spawn, status/wait, follow-up, and cancel as typed local capabilities. Add completion delivery and prevent duplicate child creation on retry.
+- [x] H4.3 Run independent children concurrently, serialize desktop interactions, combine evidence, and handle child failure or cancellation.
+- [x] H4.4 Display Chibi Lynn tasks and stop controls. Verify context isolation, task ownership, privilege intersection, and the cross-tool delegated workflow. Complete the v0.2.2 gates.
 
 **H5 — Extension support and ongoing tasks (v0.2.3+)**
 

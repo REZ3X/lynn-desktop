@@ -6,6 +6,7 @@ mod agent_tools;
 mod ambient;
 mod browser_action;
 mod callback_page;
+mod chibi;
 mod chrome_research;
 mod companion_preferences;
 mod companion_ui;
@@ -499,6 +500,7 @@ fn main() {
             connection::agent_status,
             connection::agent_decide,
             connection::agent_stop,
+            connection::agent_stop_chibi,
             connection::agent_reconcile,
             connection::chat_clear,
             connection::preview_disconnect,

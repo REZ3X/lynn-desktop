@@ -1,5 +1,6 @@
 //! Coordinates one user-directed task and its target-specific approvals.
 use crate::agent_runtime::{Approval, Run, Status};
+use crate::chibi::Children;
 use std::collections::HashMap;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -22,6 +23,7 @@ struct Active {
     stopped: bool,
     paused: bool,
     cancelled: Arc<AtomicBool>,
+    children: Arc<Children>,
 }
 
 pub struct ChatLease<'a>(&'a AtomicBool);
@@ -41,7 +43,9 @@ impl Drop for Lease<'_> {
     fn drop(&mut self) {
         if let Ok(mut active) = self.controller.active.lock() {
             if active.as_ref().is_some_and(|run| run.run.id == self.id) {
-                *active = None;
+                if let Some(entry) = active.take() {
+                    entry.children.close();
+                }
             }
         }
         self.controller.changed.notify_all();
@@ -67,6 +71,7 @@ impl Controller {
             stopped: false,
             paused: false,
             cancelled: Arc::new(AtomicBool::new(false)),
+            children: Arc::new(Children::new(run)),
         });
         Ok(Lease {
             controller: self,
@@ -139,6 +144,7 @@ impl Controller {
         let active = self.active.lock().ok()?;
         active.as_ref().filter(|a| a.account == account).map(|a| {
             let mut run = a.run.clone();
+            a.children.snapshot(&mut run);
             run.grants = a
                 .grants
                 .values()
@@ -147,6 +153,18 @@ impl Controller {
                 .collect();
             run
         })
+    }
+
+    pub fn children(&self, account: &str, task: &str) -> Result<Arc<Children>, String> {
+        self.active
+            .lock()
+            .map_err(|_| "Lynn’s task controller is unavailable.")?
+            .as_ref()
+            .filter(|entry| {
+                entry.account == account && entry.run.id == task && !entry.stopped && !entry.paused
+            })
+            .map(|entry| entry.children.clone())
+            .ok_or_else(|| "This task is no longer running.".into())
     }
 
     pub fn decide(
@@ -208,6 +226,7 @@ impl Controller {
             .filter(|a| a.account == account && a.run.id == task)
             .ok_or("This task is no longer running.")?;
         entry.cancelled.store(true, Ordering::Release);
+        entry.children.close();
         entry.grants.clear();
         if pause && !entry.stopped {
             entry.paused = true;
@@ -225,6 +244,7 @@ impl Controller {
                 entry.stopped = true;
                 entry.paused = false;
                 entry.cancelled.store(true, Ordering::Release);
+                entry.children.close();
                 entry.grants.clear();
             }
         }

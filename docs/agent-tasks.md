@@ -14,6 +14,12 @@ The task card shows the objective, plan, activity and results. Approve browser a
 
 [Connect Playwright](playwright-browser.md) · [Native app control](native-app-control.md)
 
+## Chibi Lynn assignments
+
+Lynn can delegate independent work to two Chibis at a time. Each gets a specific assignment and uses the selected AI connection. Chibis can analyze observations Lynn already collected with your approval or check for a named installed application after you approve that lookup. They share the task's model and tool budget.
+
+Look under **Chibi Lynn** in the task card for each assignment, its progress, and its finding. Choose **Stop** on a Chibi to end just that assignment. Lynn can take over or delegate a different approach. She checks important findings herself and asks for approval before acting on your desktop or browser.
+
 ## Task state and recovery
 
 A task uses your currently selected ChatGPT or Gemini connection. Local task state and action observations are stored with its conversation. Closing chat leaves an active task visible when you reopen it. Switch providers, disconnect a tool, sign out, or stop the task to revoke active requests.
