@@ -1,7 +1,7 @@
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{self, Receiver};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
@@ -11,10 +11,12 @@ use std::time::{Duration, Instant};
 const MAX_LINE: u64 = 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(35);
 
+type WriteRequest = (String, SyncSender<std::io::Result<()>>);
+
 pub struct Client {
-    name: &'static str,
+    name: String,
     child: Child,
-    input: Option<ChildStdin>,
+    input: Option<SyncSender<WriteRequest>>,
     output: Receiver<Value>,
     next_id: u64,
     cancellation: Option<Arc<AtomicBool>>,
@@ -27,13 +29,37 @@ impl Client {
         client_name: &str,
         expected_server: Option<(&str, &str)>,
     ) -> Result<Self, String> {
+        Self::start_while(command, name, client_name, expected_server, &|| true)
+    }
+
+    pub fn start_while(
+        command: &mut Command,
+        name: &str,
+        client_name: &str,
+        expected_server: Option<(&str, &str)>,
+        allowed: &dyn Fn() -> bool,
+    ) -> Result<Self, String> {
+        if !allowed() {
+            return Err("The connection was cancelled.".into());
+        }
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
             .map_err(|_| format!("I couldn’t start {name}."))?;
-        let input = child.stdin.take();
+        let mut stdin = child.stdin.take().expect("piped MCP stdin");
+        let (input, writes) = mpsc::sync_channel::<WriteRequest>(1);
+        std::thread::spawn(move || {
+            while let Ok((line, written)) = writes.recv() {
+                let result = writeln!(stdin, "{line}").and_then(|_| stdin.flush());
+                let failed = result.is_err();
+                let _ = written.send(result);
+                if failed {
+                    break;
+                }
+            }
+        });
         let mut reader = BufReader::new(child.stdout.take().expect("piped MCP stdout"));
         let (sender, output) = mpsc::sync_channel(16);
         std::thread::spawn(move || {
@@ -56,20 +82,21 @@ impl Client {
             }
         });
         let mut client = Self {
-            name,
+            name: name.into(),
             child,
-            input,
+            input: Some(input),
             output,
             next_id: 1,
             cancellation: None,
         };
-        let capabilities = client.request(
+        let capabilities = client.request_while(
             "initialize",
             json!({
                 "protocolVersion": "2025-06-18",
                 "capabilities": {},
                 "clientInfo": {"name":client_name,"version":env!("CARGO_PKG_VERSION")}
             }),
+            allowed,
         )?;
         if !matches!(
             capabilities["protocolVersion"].as_str(),
@@ -85,7 +112,11 @@ impl Client {
                 return Err(format!("Lynn’s native app pilot uses {name} {version}."));
             }
         }
-        client.write(&json!({"jsonrpc":"2.0","method":"notifications/initialized"}))?;
+        client.write(
+            &json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+            Instant::now() + TIMEOUT,
+            allowed,
+        )?;
         Ok(client)
     }
 
@@ -100,35 +131,25 @@ impl Client {
     }
 
     pub fn request(&mut self, method: &str, params: Value) -> Result<Value, String> {
-        if self.cancelled() {
-            return Err("The task was stopped.".into());
-        }
+        self.request_while(method, params, &|| true)
+    }
+
+    pub fn request_while(
+        &mut self,
+        method: &str,
+        params: Value,
+        allowed: &dyn Fn() -> bool,
+    ) -> Result<Value, String> {
         let id = self.next_id;
         self.next_id += 1;
-        self.write(&json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))?;
         let deadline = Instant::now() + TIMEOUT;
+        self.write(
+            &json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}),
+            deadline,
+            allowed,
+        )?;
         loop {
-            let remaining = deadline
-                .checked_duration_since(Instant::now())
-                .ok_or_else(|| format!("{} timed out.", self.name))?;
-            if self.cancelled() {
-                return Err("The task was stopped.".into());
-            }
-            let poll = if self.cancellation.is_some() {
-                remaining.min(Duration::from_millis(100))
-            } else {
-                remaining
-            };
-            let frame = match self.output.recv_timeout(poll) {
-                Ok(frame) => frame,
-                Err(mpsc::RecvTimeoutError::Timeout) if poll < remaining => continue,
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    return Err(format!("{} timed out.", self.name))
-                }
-                Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    return Err(format!("The {} connection closed.", self.name))
-                }
-            };
+            let frame = self.receive(&self.output, deadline, allowed)?;
             if frame["id"] != id {
                 continue;
             }
@@ -139,11 +160,48 @@ impl Client {
         }
     }
 
-    fn write(&mut self, value: &Value) -> Result<(), String> {
-        let input = self.input.as_mut().expect("open MCP stdin");
-        writeln!(input, "{value}")
-            .and_then(|_| input.flush())
-            .map_err(|_| format!("The {} connection closed.", self.name))
+    fn receive<T>(
+        &self,
+        receiver: &Receiver<T>,
+        deadline: Instant,
+        allowed: &dyn Fn() -> bool,
+    ) -> Result<T, String> {
+        loop {
+            if self.cancelled() || !allowed() {
+                return Err("The MCP request was cancelled.".into());
+            }
+            let remaining = deadline
+                .checked_duration_since(Instant::now())
+                .ok_or_else(|| format!("{} timed out.", self.name))?;
+            match receiver.recv_timeout(remaining.min(Duration::from_millis(50))) {
+                Ok(value) if !self.cancelled() && allowed() => return Ok(value),
+                Ok(_) => return Err("The MCP request was cancelled.".into()),
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(format!("The {} connection closed.", self.name));
+                }
+            }
+        }
+    }
+
+    fn write(
+        &self,
+        value: &Value,
+        deadline: Instant,
+        allowed: &dyn Fn() -> bool,
+    ) -> Result<(), String> {
+        if self.cancelled() || !allowed() {
+            return Err("The MCP request was cancelled.".into());
+        }
+        let (written, result) = mpsc::sync_channel(1);
+        let closed = || format!("The {} connection closed.", self.name);
+        self.input
+            .as_ref()
+            .ok_or_else(closed)?
+            .try_send((value.to_string(), written))
+            .map_err(|_| closed())?;
+        self.receive(&result, deadline, allowed)?
+            .map_err(|_| closed())
     }
 }
 

@@ -109,6 +109,9 @@ impl<'a> Conversation<'a> {
 
     pub fn save_agent_run(&self, run: &crate::agent_runtime::Run) -> Result<(), String> {
         let mut stored = run.clone();
+        if let Some(approval) = &mut stored.approval {
+            approval.detail = None;
+        }
         // Keep the durable journal compact. Raw observed content stays in the active run.
         for record in &mut stored.records {
             if let Some(observation) = &mut record.observation {

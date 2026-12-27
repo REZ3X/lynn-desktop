@@ -53,6 +53,23 @@ pub fn registry(window: &WebviewWindow, visual: bool) -> Registry {
         Tool::ChibiFollowUp,
         Tool::ChibiCancel,
     ]);
+    if let Ok(access) = crate::task_access_commands::access(window) {
+        let has_connectors = access.connected().is_ok_and(|entries| !entries.is_empty());
+        let has_folders = access.folders().is_ok_and(|entries| !entries.is_empty());
+        if has_connectors || has_folders {
+            tools.push(Tool::TaskAccess);
+        }
+        if has_connectors {
+            tools.extend([
+                Tool::ConnectorTools,
+                Tool::ConnectorSchema,
+                Tool::CallConnector,
+            ]);
+        }
+        if has_folders {
+            tools.extend([Tool::ListFiles, Tool::ReadFile, Tool::WriteFile]);
+        }
+    }
     Registry::new(tools)
 }
 
@@ -65,6 +82,14 @@ pub fn perform(
     save: &mut dyn FnMut(&Run) -> Result<(), String>,
 ) -> Observation {
     let controller = window.state::<Controller>();
+    if action.uses_task_access() {
+        return match crate::task_access_commands::access(window) {
+            Ok(access) => {
+                crate::task_tools::perform(&access, &controller, action, run, allowed, save)
+            }
+            Err(error) => Observation::failed(error),
+        };
+    }
     let native = window.state::<NativeAppDriver>();
     let browser = window.state::<Browser>();
     perform_with(
@@ -492,6 +517,13 @@ pub(crate) fn perform_with(
         | Action::ChibiCancel { .. }
         | Action::LocateApp { .. }
         | Action::ObserveSharedView
+        | Action::TaskAccess
+        | Action::ConnectorTools { .. }
+        | Action::ConnectorSchema { .. }
+        | Action::CallConnector { .. }
+        | Action::ListFiles { .. }
+        | Action::ReadFile { .. }
+        | Action::WriteFile { .. }
         | Action::Plan { .. }
         | Action::CompleteStep { .. }
         | Action::Finish { .. } => Err("Invalid connector action.".into()),

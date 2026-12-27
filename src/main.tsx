@@ -10,6 +10,7 @@ import { type Attachment, attachmentLabels, attachmentPrompt, fileTypes, readAtt
 import { useWindowSharing, WindowSharingPanel } from './window-sharing.tsx';
 import { UpdatePanel } from './update-panel.tsx';
 import { ReportPanel } from './report-panel.tsx';
+import { TaskAccessPanel } from './task-access-panel.tsx';
 import { AgentTaskCard, mergeChibiUpdate, mergeTaskProgress, taskActive, taskResumable, type AgentRun, type ChibiUpdate } from './agent-task.tsx';
 import type { Gesture, Placement } from './movement.ts';
 import avatarUrl from './assets/lynn.vrm?url';
@@ -539,6 +540,7 @@ function Controls({ surface }: { surface: 'setup' | 'chat' | 'preview' }) {
       {connection?.screenSharing === false ? <section className="sharing-panel">
         <h2>Screen sharing</h2><p>Live capture is available on Windows. You can attach a screenshot here.</p>
       </section> : <WindowSharingPanel sharing={sharing} connected={Boolean(connection?.connected)} provider={connection?.provider === 'gemini' ? 'Gemini' : 'ChatGPT'} />}
+      <TaskAccessPanel />
       {connection?.connected && <MemoryPanel key={connection.provider + (connection.account ?? '')} pending={pending}
         setPending={value => { busy.current = value; setPending(value); }} />}
       {turns.length > 0 && <div className="chat-delete">

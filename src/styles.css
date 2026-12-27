@@ -378,3 +378,20 @@ button:focus-visible { outline: 2px solid #6b3f77; outline-offset: 4px; }
 .agent-chibi-heading span, .agent-chibis small { color: #735e79; font-size: .74rem; }
 .agent-chibis p { font-size: .8rem; overflow-wrap: anywhere; }
 .agent-chibis small { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.task-access-panel h3 { margin: .7rem 0 .25rem; font-size: .8rem; font-weight: 650; }
+.task-access-list { padding: 0; margin: 0; list-style: none; }
+.task-access-list > li { padding: .45rem 0; border-bottom: 1px solid var(--rule); overflow-wrap: anywhere; }
+.task-access-list strong, .task-access-list summary { font-size: .76rem; }
+.task-access-list summary { cursor: pointer; }
+.task-access-actions { display: flex; align-items: baseline; flex-wrap: wrap; gap: .25rem .55rem; font-size: .76rem; }
+.task-access-form { display: grid; gap: .35rem; }
+.task-access-form input, .task-access-form textarea {
+  display: block; width: 100%; padding: .3rem .4rem; border: 1px solid var(--rule); border-radius: .3rem; font: inherit;
+}
+.task-access-panel .task-access-check { margin-top: .45rem; display: flex; align-items: center; gap: .35rem; }
+.task-access-path { overflow-wrap: anywhere; }
+.agent-approval-detail {
+  white-space: pre-wrap; overflow-wrap: anywhere; overflow: auto; max-height: 8rem;
+  margin: .3rem 0; padding: .35rem .45rem; border: 1px solid var(--rule); border-radius: .3rem;
+}

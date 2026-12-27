@@ -11,7 +11,7 @@ export type AgentRun = {
   model_calls: number;
   tool_calls: number;
   message: string;
-  approval: { id: string; label: string; repeat_scope?: string } | null;
+  approval: { id: string; label: string; detail?: string; repeat_scope?: string } | null;
   grants?: string[];
   chibis?: Chibi[];
   chibi_revision?: number;
@@ -99,6 +99,7 @@ export function AgentTaskCard({ run, onResume, onError, onReview }: {
     </section>}
     {run.approval && active && <div className="agent-approval">
       <p>{run.approval.label}</p>
+      {run.approval.detail && <pre className="agent-approval-detail" tabIndex={0}>{run.approval.detail}</pre>}
       <div>
         <button type="button" className="primary" onClick={() => decision(true)}>Approve</button>
         {run.approval.repeat_scope && <button type="button" className="quiet-button" title={run.approval.repeat_scope}

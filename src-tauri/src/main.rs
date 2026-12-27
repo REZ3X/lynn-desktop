@@ -21,12 +21,17 @@ mod geometry;
 mod harness;
 mod mcp_browser;
 mod mcp_client;
+mod mcp_extension;
 mod media;
 mod native_app_driver;
 mod native_entertainment;
 mod reports;
 mod response_stream;
 mod screen_capture;
+mod task_access;
+mod task_access_commands;
+mod task_files;
+mod task_tools;
 #[cfg(any(windows, target_os = "linux"))]
 mod updates;
 mod window_sharing;
@@ -504,6 +509,13 @@ fn main() {
             connection::agent_reconcile,
             connection::chat_clear,
             connection::preview_disconnect,
+            task_access_commands::task_access_status,
+            task_access_commands::task_connector_add,
+            task_access_commands::task_connector_connect,
+            task_access_commands::task_connector_disconnect,
+            #[cfg(any(windows, target_os = "linux"))]
+            task_access_commands::task_folder_pick,
+            task_access_commands::task_folder_revoke,
             reports::report_environment,
             reports::report_submit,
             reports::report_open,
@@ -535,6 +547,12 @@ fn main() {
             if let Some(path) = &data {
                 let _ = std::fs::create_dir_all(path);
             }
+            app.manage::<task_access_commands::AccessState>(
+                data.as_ref()
+                    .ok_or_else(|| "Lynn’s local data folder is unavailable.".into())
+                    .and_then(|path| task_access::Access::load(path.join("task-connectors.json")))
+                    .map(std::sync::Arc::new),
+            );
             let settings_path = data
                 .as_ref()
                 .map(|path| path.join("companion-settings.sqlite3"));

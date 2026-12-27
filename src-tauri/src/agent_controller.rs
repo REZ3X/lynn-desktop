@@ -269,6 +269,29 @@ impl Controller {
         allowed: &impl Fn() -> bool,
         save: &mut dyn FnMut(&Run) -> Result<(), String>,
     ) -> Result<bool, String> {
+        self.approve_with(run, label, None, scope, allowed, save)
+    }
+
+    pub(crate) fn approve_detail(
+        &self,
+        run: &mut Run,
+        label: String,
+        detail: String,
+        allowed: &impl Fn() -> bool,
+        save: &mut dyn FnMut(&Run) -> Result<(), String>,
+    ) -> Result<bool, String> {
+        self.approve_with(run, label, Some(detail), None, allowed, save)
+    }
+
+    fn approve_with(
+        &self,
+        run: &mut Run,
+        label: String,
+        detail: Option<String>,
+        scope: Option<(String, String)>,
+        allowed: &impl Fn() -> bool,
+        save: &mut dyn FnMut(&Run) -> Result<(), String>,
+    ) -> Result<bool, String> {
         if !allowed() {
             return Ok(false);
         }
@@ -300,6 +323,7 @@ impl Controller {
         let approval = Approval {
             id: uuid::Uuid::new_v4().to_string(),
             label,
+            detail,
             repeat_scope: scope.as_ref().map(|(_, label)| label.clone()),
         };
         run.status = Status::WaitingForApproval;
@@ -477,6 +501,7 @@ mod tests {
         run.approval = Some(Approval {
             id: "one".into(),
             label: "Click".into(),
+            detail: None,
             repeat_scope: None,
         });
         controller.publish(&run).unwrap();
