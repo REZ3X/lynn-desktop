@@ -96,7 +96,7 @@ Add results here as implementation proceeds. Preserve reproducible test commands
 | v0.2.0 | `7159153` | 71 Rust tests on Linux, 18 frontend tests, UI task fixture, provider adapter fixtures, distribution CI | Separate live validation | Linux X11 cross-connector fixture and signed upgrade. Both Windows installer smoke tests passed. | [Published](https://github.com/REZ3X/lynn-desktop/releases/tag/v0.2.0) |
 | v0.2.1 | Release candidate | Linux locked suite, real Cua and Playwright fixtures, scoped-grant and report tests, Windows cross-check | Separate live validation | Linux X11 real task and report fixture | Release verification in progress |
 | v0.2.2 | Development candidate | Locked Linux Rust suite and Playwright task and report fixtures | Scripted providers in fixtures | Linux X11 delegated Playwright and Cua Driver workflow | Implementation verified locally |
-| v0.2.3 | Pending | Pending | Pending | Pending | Planned |
+| v0.2.3 | Dev candidate | Connector, scoped filesystem, task and browser UI fixtures | Scripted providers in fixtures | Independent MCP reference server and verified file output | Candidate on dev |
 
 The Linux integration uses the real pinned Playwright MCP server, controlled YouTube pages with advancing playback, the bundled Cua Driver, and a Qt fixture in an X11 desktop. The scripted model chooses the video from the search observation, then discovers, inspects, and activates the approved window control. The fixture independently checks the application effect. See `scripts/linux-task-smoke.sh` and the release workflow for reproduction.
 
@@ -130,3 +130,8 @@ The Linux integration uses the real pinned Playwright MCP server, controlled You
 - The Playwright task-card fixture exercised stopping one child, retaining the other, and restoring both assignments after reopening a task. It also checked that a late parent event cannot overwrite newer child progress. The reporting fixture still passed.
 - The Linux X11 workflow ran Playwright MCP 0.0.87 and Cua Driver 0.73.7 with a scripted provider. Two workers overlapped while one interpreted approved tutorial results and the other checked a real fixture launcher. The parent independently verified video playback, inspected and activated the approved native control, and checked the resulting application effect. Run `scripts/linux-task-smoke.sh` under Xvfb and D-Bus to reproduce it.
 - Validation used controlled provider responses and a fixture application. Live provider runs, manual Windows installation, and signed upgrade verification belong to the release checks.
+
+### v0.2.3 implementation evidence
+
+- The [Linux candidate run](https://github.com/REZ3X/lynn-desktop/actions/runs/52031030774) passed the delegated browser and native control fixture, the Task access browser fixture, and a Task mode workflow that called the independently installed MCP reference server and verified a document on disk.
+- The v0.2.3 release-gate test carries an observation through a controlled Node stdio fixture and the pinned MCP reference server. It verifies the four approvals, the final Task mode status, the document bytes, and the revoked connector handles. The Windows standard and Linux distribution jobs run the same scenario.

@@ -372,15 +372,44 @@ for line in sys.stdin:
         std::fs::create_dir(&documents).unwrap();
         let access = Access::load(root.path().join("connectors.json")).unwrap();
         let cli = std::env::var("LYNN_TEST_EXTENSION_CLI").unwrap();
-        let executable = std::env::var("LYNN_TEST_EXTENSION_NODE").unwrap().into();
+        let executable =
+            std::path::PathBuf::from(std::env::var_os("LYNN_TEST_EXTENSION_NODE").unwrap());
+        let fixture_script = root.path().join("formatter.cjs");
+        std::fs::write(&fixture_script, r#"
+const readline = require('node:readline');
+readline.createInterface({ input: process.stdin }).on('line', line => {
+    const request = JSON.parse(line);
+    if (!Object.hasOwn(request, 'id')) return;
+    let result;
+    if (request.method === 'initialize') {
+      result = { protocolVersion: '2025-06-18', capabilities: { tools: {} } };
+    } else if (request.method === 'tools/list') {
+      result = { tools: [{ name: 'format_note', inputSchema: {
+        type: 'object', properties: { note: { type: 'string' } }, required: ['note']
+      } }] };
+    } else {
+      result = { content: [{ type: 'text', text: '# Task note\n\n' + request.params.arguments.note }] };
+    }
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }) + '\n');
+});
+"#).unwrap();
         let connector = access
             .add(Configuration {
                 label: "MCP reference server".into(),
-                executable,
+                executable: executable.clone(),
                 arguments: vec![cli],
             })
             .unwrap();
         access.connect(&connector).unwrap();
+        let formatter = access
+            .add(Configuration {
+                label: "Formatting fixture".into(),
+                executable,
+                arguments: vec![fixture_script.to_str().unwrap().into()],
+            })
+            .unwrap();
+        access.connect(&formatter).unwrap();
+        let expected = format!("# Task note\n\nEcho: {NOTE}");
         access.grant_folder(&documents, true).unwrap();
         let folder = access.folders().unwrap()[0].info.id.clone();
         let registry = Registry::new([
@@ -405,7 +434,7 @@ for line in sys.stdin:
             &mut run,
             &registry,
             || controller.allowed(&id),
-            |_, previous| {
+            |state, previous| {
                 calls += 1;
                 let (name, arguments) = match calls {
                     1 => ("plan", json!({"steps":[
@@ -416,6 +445,7 @@ for line in sys.stdin:
                     3 => {
                         let data = &previous.unwrap().result.data;
                         assert_eq!(data["connectors"][0]["id"], connector);
+                        assert_eq!(data["connectors"][1]["id"], formatter);
                         assert_eq!(data["folders"][0]["id"], folder);
                         ("connector_tools", json!({"connector":connector,"offset":0}))
                     }
@@ -431,18 +461,38 @@ for line in sys.stdin:
                     6 => {
                         let previous = previous.unwrap();
                         assert_eq!(previous.result.effect, Effect::Verified, "{}", previous.result.summary);
-                        assert!(previous.result.data["text"].to_string().contains(NOTE));
+                        assert!(previous.result.data["text"][0].as_str().unwrap().ends_with(NOTE));
+                        ("connector_tools", json!({"connector":formatter,"offset":0}))
+                    }
+                    7 => {
+                        assert_eq!(previous.unwrap().result.data["tools"][0]["name"], "format_note");
+                        ("connector_schema", json!({"connector":formatter,"name":"format_note"}))
+                    }
+                    8 => {
+                        assert_eq!(previous.unwrap().result.data["properties"]["note"]["type"], "string");
+                        let echoed = &state.records.iter().find(|record| record.tool == "call_connector")
+                            .unwrap().observation.as_ref().unwrap().data["text"][0];
+                        ("call_connector", json!({"connector":formatter,"name":"format_note",
+                            "arguments_json":json!({"note":echoed}).to_string()}))
+                    }
+                    9 => {
+                        let previous = previous.unwrap();
+                        assert_eq!(previous.result.data["text"][0], expected);
                         ("complete_step", json!({"step":1,"evidence":previous.record_id}))
                     }
-                    7 => ("write_file", json!({"folder":folder,"path":"connector-note.md","text":NOTE,"replace":false})),
-                    8 => {
+                    10 => {
+                        let formatted = &state.records.iter().rev().find(|record| record.tool == "call_connector")
+                            .unwrap().observation.as_ref().unwrap().data["text"][0];
+                        ("write_file", json!({"folder":folder,"path":"connector-note.md","text":formatted,"replace":false}))
+                    }
+                    11 => {
                         let previous = previous.unwrap();
                         assert_eq!(previous.result.effect, Effect::Verified, "{}", previous.result.summary);
                         ("read_file", json!({"folder":folder,"path":"connector-note.md"}))
                     }
-                    9 => {
+                    12 => {
                         let previous = previous.unwrap();
-                        assert_eq!(previous.result.data["text"], NOTE);
+                        assert_eq!(previous.result.data["text"], expected);
                         ("complete_step", json!({"step":2,"evidence":previous.record_id}))
                     }
                     _ => ("finish", json!({"summary":"The requested note was saved and verified.", "status":"completed"})),
@@ -454,7 +504,7 @@ for line in sys.stdin:
                 controller.publish(state)?;
                 if let Some(approval) = &state.approval {
                     if !approvals.contains(&approval.id) {
-                        if approvals.len() < 2 {
+                        if approvals.len() < 3 {
                             assert!(approval.detail.as_deref().is_some_and(|detail| detail.contains(NOTE)));
                         }
                         approvals.push(approval.id.clone());
@@ -465,13 +515,14 @@ for line in sys.stdin:
             },
         ).unwrap();
         assert_eq!(run.status, Status::Succeeded, "{}", run.report());
-        assert_eq!(approvals.len(), 3);
+        assert_eq!(approvals.len(), 4);
         assert_eq!(
             std::fs::read_to_string(documents.join("connector-note.md")).unwrap(),
-            NOTE
+            expected
         );
         let prior = access.tools().unwrap();
         access.disconnect(&connector, false).unwrap();
+        access.disconnect(&formatter, false).unwrap();
         assert!(prior.iter().all(|tool| !tool.active()));
         assert!(access.tools().unwrap().is_empty());
     }

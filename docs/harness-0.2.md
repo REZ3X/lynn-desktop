@@ -243,8 +243,8 @@ Versions are proposed release targets. Each milestone advances only after the ma
 
 **H5 — Extension support and ongoing tasks (v0.2.3+)**
 
-- [ ] H5.1 Extend MCP discovery and lifecycle management with connection configuration, schema validation, tool changes, revocation, and fixture tests.
-- [ ] H5.2 Add user-selected filesystem scope and verified document outputs. Validate custom MCP connector isolation and expose capability settings.
+- [x] H5.1 Extend MCP discovery and lifecycle management with connection configuration, schema validation, tool changes, revocation, and fixture tests.
+- [x] H5.2 Add user-selected filesystem scope and verified document outputs. Validate custom MCP connector isolation and expose capability settings.
 - [ ] H5.3 Explore longer-running routines, monitoring, and resumption. Gate scheduled inference on user consent and provider support.
 
 ## 8. Reference design rule
