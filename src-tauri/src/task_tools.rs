@@ -264,3 +264,123 @@ fn observed(summary: &str, data: Value) -> Observation {
         data,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent_runtime::{self, Call, ModelStep, Registry, Status, Tool};
+    use crate::mcp_extension::Configuration;
+
+    #[test]
+    #[ignore = "requires the independently installed MCP reference server"]
+    fn real_task_uses_an_independent_connector_and_verifies_a_document() {
+        const NOTE: &str = "Lynn confirmed the independent connector.";
+        let root = tempfile::tempdir().unwrap();
+        let documents = root.path().join("documents");
+        std::fs::create_dir(&documents).unwrap();
+        let access = Access::load(root.path().join("connectors.json")).unwrap();
+        let cli = std::env::var("LYNN_TEST_EXTENSION_CLI").unwrap();
+        let executable = std::env::var("LYNN_TEST_EXTENSION_NODE").unwrap().into();
+        let connector = access
+            .add(Configuration {
+                label: "MCP reference server".into(),
+                executable,
+                arguments: vec![cli],
+            })
+            .unwrap();
+        access.connect(&connector).unwrap();
+        access.grant_folder(&documents, true).unwrap();
+        let folder = access.folders().unwrap()[0].info.id.clone();
+        let registry = Registry::new([
+            Tool::TaskAccess,
+            Tool::ConnectorTools,
+            Tool::ConnectorSchema,
+            Tool::CallConnector,
+            Tool::ListFiles,
+            Tool::ReadFile,
+            Tool::WriteFile,
+        ]);
+        let controller = Controller::default();
+        let mut run = Run::new(
+            1,
+            "Ask the connector to echo my note and save it as a document".into(),
+        );
+        let _lease = controller.begin("extension-fixture", &run).unwrap();
+        let id = run.id.clone();
+        let mut calls = 0;
+        let mut approvals = Vec::new();
+        agent_runtime::execute(
+            &mut run,
+            &registry,
+            || controller.allowed(&id),
+            |_, previous| {
+                calls += 1;
+                let (name, arguments) = match calls {
+                    1 => ("plan", json!({"steps":[
+                        {"description":"Obtain the note", "expected_result":"The connector returns the note", "after":[]},
+                        {"description":"Save the note", "expected_result":"The saved document contains the note", "after":["Obtain the note"]}
+                    ],"reason":"Get the requested note and verify the saved copy"})),
+                    2 => ("task_access", json!({})),
+                    3 => {
+                        let data = &previous.unwrap().result.data;
+                        assert_eq!(data["connectors"][0]["id"], connector);
+                        assert_eq!(data["folders"][0]["id"], folder);
+                        ("connector_tools", json!({"connector":connector,"offset":0}))
+                    }
+                    4 => {
+                        let data = &previous.unwrap().result.data;
+                        assert!(data["tools"].as_array().unwrap().iter().any(|tool| tool["name"] == "echo"));
+                        ("connector_schema", json!({"connector":connector,"name":"echo"}))
+                    }
+                    5 => {
+                        assert_eq!(previous.unwrap().result.data["properties"]["message"]["type"], "string");
+                        ("call_connector", json!({"connector":connector,"name":"echo","arguments_json":json!({"message":NOTE}).to_string()}))
+                    }
+                    6 => {
+                        let previous = previous.unwrap();
+                        assert_eq!(previous.result.effect, Effect::Verified, "{}", previous.result.summary);
+                        assert!(previous.result.data["text"].to_string().contains(NOTE));
+                        ("complete_step", json!({"step":1,"evidence":previous.record_id}))
+                    }
+                    7 => ("write_file", json!({"folder":folder,"path":"connector-note.md","text":NOTE,"replace":false})),
+                    8 => {
+                        let previous = previous.unwrap();
+                        assert_eq!(previous.result.effect, Effect::Verified, "{}", previous.result.summary);
+                        ("read_file", json!({"folder":folder,"path":"connector-note.md"}))
+                    }
+                    9 => {
+                        let previous = previous.unwrap();
+                        assert_eq!(previous.result.data["text"], NOTE);
+                        ("complete_step", json!({"step":2,"evidence":previous.record_id}))
+                    }
+                    _ => ("finish", json!({"summary":"The requested note was saved and verified.", "status":"completed"})),
+                };
+                Ok(ModelStep::Call(Call { id: calls.to_string(), name: name.into(), arguments, wire: Value::Null }))
+            },
+            |action, run, save| perform(&access, &controller, action, run, &|| controller.allowed(&id), save),
+            |state| {
+                controller.publish(state)?;
+                if let Some(approval) = &state.approval {
+                    if !approvals.contains(&approval.id) {
+                        if approvals.len() < 2 {
+                            assert!(approval.detail.as_deref().is_some_and(|detail| detail.contains(NOTE)));
+                        }
+                        approvals.push(approval.id.clone());
+                        controller.decide("extension-fixture", &state.id, &approval.id, true)?;
+                    }
+                }
+                Ok(())
+            },
+        ).unwrap();
+        assert_eq!(run.status, Status::Succeeded, "{}", run.report());
+        assert_eq!(approvals.len(), 3);
+        assert_eq!(
+            std::fs::read_to_string(documents.join("connector-note.md")).unwrap(),
+            NOTE
+        );
+        let prior = access.tools().unwrap();
+        access.disconnect(&connector, false).unwrap();
+        assert!(prior.iter().all(|tool| !tool.active()));
+        assert!(access.tools().unwrap().is_empty());
+    }
+}

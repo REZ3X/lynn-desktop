@@ -126,6 +126,7 @@ fn relative_path(text: &str) -> io::Result<PathBuf> {
             part.is_empty()
                 || matches!(part, "." | "..")
                 || part.ends_with(['.', ' '])
+                || windows_device_name(part)
                 || part.chars().any(|character| {
                     character.is_control()
                         || matches!(character, '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
@@ -142,6 +143,29 @@ fn relative_path(text: &str) -> io::Result<PathBuf> {
         return Err(invalid("Use a relative path inside the selected folder."));
     }
     Ok(path)
+}
+
+fn windows_device_name(part: &str) -> bool {
+    if !cfg!(windows) {
+        return false;
+    }
+    let name = part
+        .split('.')
+        .next()
+        .unwrap_or(part)
+        .trim_end()
+        .to_ascii_uppercase();
+    matches!(
+        name.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || ["COM", "LPT"].into_iter().any(|prefix| {
+        name.strip_prefix(prefix).is_some_and(|suffix| {
+            matches!(
+                suffix,
+                "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            )
+        })
+    })
 }
 
 fn read_text(directory: &Dir, path: &Path) -> io::Result<String> {

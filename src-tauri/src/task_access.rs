@@ -235,7 +235,6 @@ impl Access {
         };
         let allowed = || lease.active();
         let result = (|| {
-            let configuration = configuration.validated()?;
             let mut client = configuration.open(&allowed)?;
             discover(&mut client, &allowed)
         })();

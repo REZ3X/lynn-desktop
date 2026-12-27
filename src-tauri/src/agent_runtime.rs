@@ -702,7 +702,12 @@ impl Registry {
             .as_object()
             .cloned()
             .ok_or("Expected an object of tool arguments.")?;
-        if args.contains_key("tool") || call.arguments.to_string().len() > 4_096 {
+        let argument_limit = if call.name == Tool::WriteFile.name() {
+            52_000
+        } else {
+            4_096
+        };
+        if args.contains_key("tool") || call.arguments.to_string().len() > argument_limit {
             return Err("Invalid tool arguments.".into());
         }
         args.insert("tool".into(), json!(call.name));
@@ -760,7 +765,12 @@ impl Registry {
             Action::ReadFile { folder, path } => child_id(folder) && valid_text(path, 1024),
             Action::WriteFile {
                 folder, path, text, ..
-            } => child_id(folder) && valid_text(path, 1024) && !text.contains('\0'),
+            } => {
+                child_id(folder)
+                    && valid_text(path, 1024)
+                    && text.len() <= 8192
+                    && !text.contains('\0')
+            }
             Action::Plan { steps, reason } => {
                 !steps.is_empty()
                     && steps.len() <= 12

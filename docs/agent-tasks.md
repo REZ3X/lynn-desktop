@@ -20,6 +20,16 @@ Lynn can delegate independent work to two Chibis at a time. Each gets a specific
 
 Look under **Chibi Lynn** in the task card for each assignment, its progress, and its finding. Choose **Stop** on a Chibi to end just that assignment. Lynn can take over or delegate a different approach. She checks important findings herself and asks for approval before acting on your desktop or browser.
 
+## Custom connectors and folders
+
+Open **Chat Options → Task access**. Changes apply to Task mode. Start a new task to use capabilities added during an existing run.
+
+- Under **Connectors**, add a local MCP server. Enter its absolute executable path and one argument per line. For a Node-based server, enter the full path to the Node executable and add the server’s entry script as an argument. **Connect** checks the tool list. **Refresh tools** checks it again. **Disconnect** revokes calls and stops any request Lynn is waiting on. Lynn remembers the configuration and waits for you to reconnect it after a restart.
+- Under **Folders**, choose a folder using the native picker. To let Lynn create or replace documents, select **Allow writing** first. Folder grants end when Lynn quits. Choose **Revoke access** to end one sooner. Lynn lists directories and reads or writes UTF-8 text documents up to 8 KiB inside the selected folder.
+- During a task, Lynn shows the exact connector tool and arguments before calling it. She also asks before sending file contents or directory names to the selected AI, or writing a document. Replacing an existing document requires its own approval. Lynn reads back saved documents to verify the result.
+
+Only connect software you trust. It runs under your user account and can have access outside the folders you give Lynn. Use the server’s own credential setup and keep secrets out of arguments and task prompts. Lynn starts the connector when it needs to discover or call a tool and closes that process afterward. Independent calls can use server state stored outside that process.
+
 ## Task state and recovery
 
 A task uses your currently selected ChatGPT or Gemini connection. Local task state and action observations are stored with its conversation. Closing chat leaves an active task visible when you reopen it. Switch providers, disconnect a tool, sign out, or stop the task to revoke active requests.

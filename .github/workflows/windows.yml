@@ -147,7 +147,7 @@ jobs:
         run: |
           set -euo pipefail
           fixture="$RUNNER_TEMP/lynn-task-fixture"
-          npm install --prefix "$fixture" --no-audit --no-fund @playwright/mcp@0.0.87
+          npm install --prefix "$fixture" --no-audit --no-fund @playwright/mcp@0.0.87 @modelcontextprotocol/server-everything@2026.1.26
           node "$fixture/node_modules/playwright/cli.js" install --with-deps chromium
           export LYNN_TEST_MCP_CLI="$fixture/node_modules/@playwright/mcp/cli.js"
           export LYNN_TEST_CUA_DRIVER="$PWD/src-tauri/bundle-input/cua-driver/cua-driver"
@@ -159,6 +159,9 @@ jobs:
             if curl -fsS http://127.0.0.1:15319/ > /dev/null; then break; fi
             sleep .25
           done
+          LYNN_TEST_EXTENSION_NODE="$(command -v node)" \
+          LYNN_TEST_EXTENSION_CLI="$fixture/node_modules/@modelcontextprotocol/server-everything/dist/index.js" \
+            cargo test --locked --manifest-path src-tauri/Cargo.toml real_task_uses_an_independent_connector_and_verifies_a_document -- --ignored --nocapture
           LYNN_PLAYWRIGHT_TEST_MODULE="$fixture/node_modules/playwright" node scripts/task-ui-smoke.mjs
           LYNN_PLAYWRIGHT_TEST_MODULE="$fixture/node_modules/playwright" node scripts/report-ui-smoke.mjs
       - name: Build AppImage

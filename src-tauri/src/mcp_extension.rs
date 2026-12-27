@@ -61,6 +61,11 @@ impl Configuration {
     }
 
     pub fn open(&self, allowed: &dyn Fn() -> bool) -> Result<Client, String> {
+        if self.clone().validated()?.executable != self.executable {
+            return Err(
+                "The connector executable path changed. Remove it and add it again.".into(),
+            );
+        }
         let mut command = Command::new(&self.executable);
         command.args(&self.arguments).env_clear();
         if let Some(directory) = self.executable.parent() {

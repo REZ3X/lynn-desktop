@@ -11,6 +11,7 @@ try {
     const callbacks = new Map();
     const listeners = new Map();
     const turns = [];
+    const taskAccess = { connectors: [], folders: [] };
     const calls = [];
     let callback = 0;
     let run = JSON.parse(sessionStorage.getItem('fixture-task') || 'null');
@@ -34,6 +35,26 @@ try {
         if (command === 'chat_history') return turns;
         if (command === 'agent_status') return run;
         if (command === 'window_sharing_status') return { title: null, notice: null, kind: null };
+        if (command === 'task_access_status') return structuredClone(taskAccess);
+        if (command === 'task_connector_add') {
+          taskAccess.connectors.push({ id: 'echo-fixture', configuration: args.configuration, status: 'disconnected', tools: [] });
+          return 'echo-fixture';
+        }
+        if (command === 'task_connector_connect') {
+          const connector = taskAccess.connectors.find(entry => entry.id === args.id);
+          connector.status = 'connected';
+          connector.tools = ['echo'];
+        }
+        if (command === 'task_connector_disconnect') {
+          const connector = taskAccess.connectors.find(entry => entry.id === args.id);
+          connector.status = 'disconnected';
+          connector.tools = [];
+        }
+        if (command === 'task_folder_pick') {
+          taskAccess.folders.push({ id: 'documents-fixture', label: 'Notes', path: '/home/fixture/Notes', writable: args.writable });
+          return true;
+        }
+        if (command === 'task_folder_revoke') taskAccess.folders = taskAccess.folders.filter(folder => folder.id !== args.id);
         if (command === 'agent_start') {
           const previous = run;
           const turn = args.resumeId ? previous.turn : (previous?.turn ?? 0) + 1;
@@ -106,6 +127,23 @@ try {
   assert.equal(commands.filter(command => command === 'agent_start').length, 2);
   assert.ok(commands.includes('agent_decide'));
   assert.equal(commands.filter(command => command === 'agent_stop').length, 2);
+  await page.getByRole('button', { name: 'Options', exact: true }).click();
+  const access = page.getByRole('region', { name: 'Task access' });
+  await access.getByRole('button', { name: 'Add MCP connector' }).click();
+  await access.getByLabel('Name', { exact: true }).fill('Reference server');
+  await access.getByLabel('Executable path').fill('/usr/bin/node');
+  await access.getByLabel('Arguments, one per line').fill('/opt/reference/dist/index.js');
+  await access.getByRole('button', { name: 'Save connector' }).click();
+  await access.getByRole('button', { name: 'Connect', exact: true }).click();
+  await access.getByText('1 available tool').click();
+  await access.getByText('echo', { exact: true }).waitFor();
+  await access.getByRole('button', { name: 'Disconnect' }).click();
+  await access.getByText('Disconnected', { exact: true }).waitFor();
+  await access.getByLabel('Allow writing').check();
+  await access.getByRole('button', { name: 'Choose folder' }).click();
+  await access.getByText('Read and write', { exact: true }).waitFor();
+  await access.getByRole('button', { name: 'Revoke access to Notes' }).click();
+  await access.getByText('Notes', { exact: true }).waitFor({ state: 'detached' });
   console.log('Task UI: approvals, child cancellation, reopened task tree, results, pause, resume and stop verified.');
 } finally {
   await browser.close();
