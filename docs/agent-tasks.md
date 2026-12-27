@@ -30,6 +30,8 @@ Open **Chat Options → Task access**. Changes apply to Task mode. Start a new t
 
 Only connect software you trust. It runs under your user account and can have access outside the folders you give Lynn. Use the server’s own credential setup and keep secrets out of arguments and task prompts. Lynn starts the connector when it needs to discover or call a tool and closes that process afterward. Independent calls can use server state stored outside that process.
 
+For a first task, choose a folder with **Allow writing** enabled, then ask Lynn to save an approved connector’s result as `notes.md`. Review the connector call and the proposed file contents in the task card. If Lynn needs to read a file or list a folder, the approval explains what will go to the selected AI.
+
 ## Task state and recovery
 
 A task uses your currently selected ChatGPT or Gemini connection. Local task state and action observations are stored with its conversation. Closing chat leaves an active task visible when you reopen it. Switch providers, disconnect a tool, sign out, or stop the task to revoke active requests.
