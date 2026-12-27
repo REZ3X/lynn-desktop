@@ -34,6 +34,15 @@ jobs:
       - run: npm run build
       - run: cargo fmt --check --manifest-path src-tauri/Cargo.toml
       - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+      - name: Exercise a task with an external MCP connector
+        if: matrix.setup == 'standard'
+        run: |
+          $fixture = Join-Path $env:RUNNER_TEMP 'lynn-extension-fixture'
+          npm install --prefix $fixture --no-audit --no-fund '@modelcontextprotocol/server-everything@2026.1.26'
+          if ($LASTEXITCODE -ne 0) { throw 'MCP reference server installation failed.' }
+          $env:LYNN_TEST_EXTENSION_NODE = (Get-Command node.exe).Source
+          $env:LYNN_TEST_EXTENSION_CLI = Join-Path $fixture 'node_modules/@modelcontextprotocol/server-everything/dist/index.js'
+          cargo test --locked --manifest-path src-tauri/Cargo.toml real_task_uses_an_independent_connector_and_verifies_a_document -- --ignored --nocapture
       - name: Check version and release notes
         if: startsWith(github.ref, 'refs/tags/v')
         run: |

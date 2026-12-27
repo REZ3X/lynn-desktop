@@ -310,6 +310,20 @@ impl Access {
         Ok(())
     }
 
+    pub fn invalidate_tool(&self, tool: &ConnectedTool) {
+        if let Ok(mut state) = self.lock() {
+            if let Some(connector) = state.connectors.iter_mut().find(|entry| {
+                entry.saved.id == tool.id
+                    && entry
+                        .lease
+                        .as_ref()
+                        .is_some_and(|lease| Arc::ptr_eq(lease, &tool.lease))
+            }) {
+                connector.disconnect();
+            }
+        }
+    }
+
     pub fn tools(&self) -> Result<Vec<ConnectedTool>, String> {
         let state = self.lock()?;
         Ok(state

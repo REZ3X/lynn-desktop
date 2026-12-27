@@ -144,7 +144,7 @@ try {
   await access.getByText('Read and write', { exact: true }).waitFor();
   await access.getByRole('button', { name: 'Revoke access to Notes' }).click();
   await access.getByText('Notes', { exact: true }).waitFor({ state: 'detached' });
-  console.log('Task UI: approvals, child cancellation, reopened task tree, results, pause, resume and stop verified.');
+  console.log('Task UI: approvals, Chibi cancellation, pause, resume, connector connection and folder revocation verified.');
 } finally {
   await browser.close();
 }

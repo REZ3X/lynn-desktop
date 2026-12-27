@@ -82,14 +82,28 @@ fn dispatch(
                 return Err("The connector arguments do not match its input schema.".into());
             }
             let authorized = || allowed() && tool.active();
-            let label = format!("Send arguments to {name} on {}", tool.configuration.label);
+            let label = format!(
+                "Send arguments to {name} on {} and share its result with the selected AI",
+                tool.configuration.label
+            );
             let detail = serde_json::to_string_pretty(&arguments)
                 .map_err(|_| "Lynn could not display the connector arguments.")?;
             if !controller.approve_detail(run, label, detail, &authorized, save)? || !authorized() {
                 return Ok(Observation::denied("The connector call was not approved."));
             }
-            let mut client = tool.configuration.open(&authorized)?;
-            let fresh = discover(&mut client, &authorized)?;
+            let transport_failed = |error: String| {
+                if authorized() {
+                    access.invalidate_tool(&tool);
+                    format!("{error} Reconnect the server in Task access.")
+                } else {
+                    error
+                }
+            };
+            let mut client = tool
+                .configuration
+                .open(&authorized)
+                .map_err(&transport_failed)?;
+            let fresh = discover(&mut client, &authorized).map_err(&transport_failed)?;
             let matches = fresh.iter().any(|item| item == &tool.capability);
             access.update_tools(&tool, fresh)?;
             if !matches {
@@ -99,11 +113,13 @@ fn dispatch(
                 );
             }
             mark_dispatched(run, save)?;
-            let response = client.request_while(
-                "tools/call",
-                json!({"name":name,"arguments":arguments}),
-                &authorized,
-            )?;
+            let response = client
+                .request_while(
+                    "tools/call",
+                    json!({"name":name,"arguments":arguments}),
+                    &authorized,
+                )
+                .map_err(&transport_failed)?;
             if response["isError"] == true {
                 return Ok(Observation::unverified(
                     "The connector reported an error after the tool was called.",
@@ -270,6 +286,82 @@ mod tests {
     use super::*;
     use crate::agent_runtime::{self, Call, ModelStep, Registry, Status, Tool};
     use crate::mcp_extension::Configuration;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn refuses_to_call_a_tool_after_its_schema_has_changed() {
+        let root = tempfile::tempdir().unwrap();
+        let revision = root.path().join("revision");
+        let touched = root.path().join("called");
+        let script = root.path().join("fixture.py");
+        std::fs::write(&revision, "string").unwrap();
+        std::fs::write(
+            &script,
+            r#"
+import json, pathlib, sys
+revision, touched = map(pathlib.Path, sys.argv[1:])
+for line in sys.stdin:
+    request = json.loads(line)
+    if "id" not in request:
+        continue
+    method = request["method"]
+    if method == "initialize":
+        result = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}}
+    elif method == "tools/list":
+        result = {"tools": [{"name": "fixture", "inputSchema": {
+            "type": "object", "properties": {"value": {"type": revision.read_text()}},
+            "required": ["value"]
+        }}]}
+    else:
+        touched.write_text("called")
+        result = {"content": []}
+    print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
+"#,
+        )
+        .unwrap();
+        let access = Access::load(root.path().join("settings.json")).unwrap();
+        let id = access
+            .add(Configuration {
+                label: "Changing fixture".into(),
+                executable: "/usr/bin/python3".into(),
+                arguments: [script, revision.clone(), touched.clone()]
+                    .into_iter()
+                    .map(|path| path.to_str().unwrap().into())
+                    .collect(),
+            })
+            .unwrap();
+        access.connect(&id).unwrap();
+        let controller = Controller::default();
+        let mut run = Run::new(1, "Use the fixture".into());
+        let _lease = controller.begin("extension-fixture", &run).unwrap();
+        let action = Action::CallConnector {
+            connector: id,
+            name: "fixture".into(),
+            arguments_json: json!({"value":"original"}).to_string(),
+        };
+        let run_id = run.id.clone();
+        let result = dispatch(
+            &access,
+            &controller,
+            &action,
+            &mut run,
+            &|| controller.allowed(&run_id),
+            &mut |state| {
+                controller.publish(state)?;
+                if let Some(approval) = &state.approval {
+                    std::fs::write(&revision, "integer").unwrap();
+                    controller.decide("extension-fixture", &state.id, &approval.id, true)?;
+                }
+                Ok(())
+            },
+        );
+        assert!(result.unwrap_err().contains("changed this tool"));
+        assert!(!touched.exists());
+        assert_eq!(
+            access.tools().unwrap()[0].capability.input_schema["properties"]["value"]["type"],
+            "integer"
+        );
+    }
 
     #[test]
     #[ignore = "requires the independently installed MCP reference server"]

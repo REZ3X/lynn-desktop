@@ -54,6 +54,12 @@ A proactive remark can appear in chat as an assistant message for the connected 
 Chat attachments follow the normal Send action. The account’s local turn stores images, PDFs, UTF-8 text, or sampled still frames for retry. The original video stays on the device and only the sampled frames are sent. Old attachments stay out of later context. Clearing chat removes its saved attachments. The app still reads images stored by earlier versions. [Sign in with ChatGPT inputs](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)
 
 
+## Custom Task mode capabilities
+
+Custom connectors use the existing local MCP stdio transport. Configuration stores the user-selected executable and arguments separately from AI credentials. Lynn starts a process for discovery or an approved call, keeps app credentials out of its environment, and closes the transport afterward. The server runs with the user’s OS permissions. Folder grants apply to Lynn’s built-in file tools.
+
+The Rust runtime holds open directory handles chosen by the native folder picker. Reads and document writes resolve relative to a grant, and a task requests separate approval for sharing or modifying a target. Connector calls check the current tool schema against the approved parameters before dispatch. The task journal keeps the effect and a compact summary. Raw file contents, connector results, and approval previews stay out of saved tool records.
+
 ## Issue reporting
 
 The tray opens a separate local report window in v0.2.1. The window retains the current text draft on the device for retry, and sends bounded JSON through Rust to Lynn Grow only after the user reviews and confirms public submission. Grow uses a dedicated GitHub App credential, creates a GitHub issue with the approved content, and returns its number and URL. The desktop runtime holds no GitHub credential. A stable submission ID and request digest let Grow reconcile retries. GitHub is the public report store. The GitHub form supports media attachments. [Report an issue](report-issues.md)
