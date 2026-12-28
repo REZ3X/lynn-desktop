@@ -26,14 +26,14 @@ jobs:
           import json, os, pathlib, socket, subprocess, tempfile
           binary = pathlib.Path(os.environ['RUNNER_TEMP']) / 'lynn-codex/node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex'
           assert binary.is_file(), 'Codex executable was not installed'
-          cfg = ['-c', 'default_permissions="lynn_probe"', '-c', 'permissions.lynn_probe.filesystem={ ":root" = "deny", ":minimal" = "read", ":workspace_roots" = { "." = "write" } }', '-c', 'permissions.lynn_probe.network.enabled=false', '-c', 'permissions.lynn_probe.filesystem.' + json.dumps(str(binary)) + '=\"read\"']
-          process = subprocess.Popen(['codex', 'app-server', *cfg], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+          cfg = ['-c', 'default_permissions="lynn_probe"', '-c', 'permissions.lynn_probe.filesystem={ ":root" = "deny", ":minimal" = "read", ":workspace_roots" = { "." = "write" }, ' + json.dumps(str(binary)) + ' = "read" }', '-c', 'permissions.lynn_probe.network.enabled=false']
+          process = subprocess.Popen(['codex', 'app-server', *cfg], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
           def call(request):
               process.stdin.write(json.dumps(request) + '\n')
               process.stdin.flush()
               while True:
                   line = process.stdout.readline()
-                  if not line: raise RuntimeError('The app server closed unexpectedly')
+                  if not line: raise RuntimeError('The app server closed unexpectedly: ' + process.stderr.read()[:1000])
                   response = json.loads(line)
                   if response.get('id') == request['id']: return response
           script = '''set -eu
