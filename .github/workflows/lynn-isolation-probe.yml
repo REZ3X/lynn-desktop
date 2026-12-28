@@ -23,8 +23,10 @@ jobs:
         shell: bash
         run: |
           python3 - <<'PY'
-          import json, pathlib, socket, subprocess, tempfile
-          cfg = ['-c', 'default_permissions="lynn_probe"', '-c', 'permissions.lynn_probe.filesystem={ ":root" = "deny", ":minimal" = "read", ":workspace_roots" = { "." = "write" } }', '-c', 'permissions.lynn_probe.network.enabled=false']
+          import json, os, pathlib, socket, subprocess, tempfile
+          binary = pathlib.Path(os.environ['RUNNER_TEMP']) / 'lynn-codex/node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex'
+          assert binary.is_file(), 'Codex executable was not installed'
+          cfg = ['-c', 'default_permissions="lynn_probe"', '-c', 'permissions.lynn_probe.filesystem={ ":root" = "deny", ":minimal" = "read", ":workspace_roots" = { "." = "write" } }', '-c', 'permissions.lynn_probe.network.enabled=false', '-c', 'permissions.lynn_probe.filesystem.' + json.dumps(str(binary)) + '=\"read\"']
           process = subprocess.Popen(['codex', 'app-server', *cfg], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
           def call(request):
               process.stdin.write(json.dumps(request) + '\n')
